@@ -4,8 +4,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-REMOTE_HOST="mbs"
-REMOTE_DIR="/srv/mundmaus/ota"
+# Servers to publish to, kept outside the repo; see deploy_targets.sh.
+source "$SCRIPT_DIR/deploy_targets.sh"
+# Remote device settings, fetched by the firmware from $OTA_URL/settings.json.
+REMOTE_SETTINGS="$PROJECT_DIR/ota/settings.json"
 # Must stay in step with Config::OTA_BASE_URL in firmware/arduino/include/config.h
 # — this is the URL the patient's device actually fetches.
 OTA_URL="https://mundmaus.de/ota"
@@ -31,6 +33,10 @@ fi
 
 if [[ ! -f "$MANIFEST" ]]; then
     echo -e "${RED}ERROR: manifest.json not found. Run tools/update_manifest.py first.${NC}"
+    exit 1
+fi
+if ! python3 -m json.tool "$REMOTE_SETTINGS" > /dev/null; then
+    echo -e "${RED}ERROR: $REMOTE_SETTINGS is missing or not valid JSON.${NC}"
     exit 1
 fi
 
@@ -170,9 +176,15 @@ for name in m['files']:
 ")
 
 # --- Deploy ---
-echo -e "\n${YELLOW}--- Deploying to $REMOTE_HOST:$REMOTE_DIR ---${NC}"
-
-ssh "$REMOTE_HOST" "mkdir -p $REMOTE_DIR"
+# Every upload sets the server mode itself (--chmod=F644). rsync -a copies the
+# local mode, so a firmware.bin kept at 600 went up as 600 and Caddy answered
+# 403 while the new manifest was already live (2026-11-01).
+#
+# --mkpath creates missing directories on the server. The new server allows
+# rsync only, no ssh command, so `ssh host mkdir -p` is not available there.
+_upload() {  # <source file> <path below the OTA directory>
+    rsync -avz --mkpath --chmod=D755,F644 -e "$RSYNC_SSH" "$1" "$REMOTE_OTA/$2"
+}
 
 # Files first, manifest last. The manifest used to go up before the files it
 # points at, leaving a window as long as a 1.3 MB firmware upload in which a
@@ -182,47 +194,46 @@ ssh "$REMOTE_HOST" "mkdir -p $REMOTE_DIR"
 # of stale content is recorded as the new version and that content is then
 # pinned forever. Publishing the manifest last makes the window harmless: the
 # device simply sees the old manifest and tries again later.
-#
-# Every upload sets the server mode itself (--chmod=F644). rsync -a copies the
-# local mode, so a firmware.bin kept at 600 went up as 600 and Caddy answered
-# 403 while the new manifest was already live (2026-11-01).
-
-MANIFEST="$MANIFEST" python3 -c "
+_deploy_to() {
+    echo -e "\n${YELLOW}--- Deploying to $REMOTE_OTA ---${NC}"
+    local fname src
+    while read -r fname; do
+        if [[ "$fname" == www/* ]]; then
+            # Ship the TRACKED, freshness-checked archive (firmware/arduino/data/www/),
+            # not the gitignored games/*.gz build intermediate. check-games.sh verifies
+            # exactly this copy against the source, so what is gated is what is shipped;
+            # uploadfs bundles the same file. Previously deploy uploaded games/*.gz,
+            # which nothing gated — a stale one would be pinned onto the device forever.
+            src="$PROJECT_DIR/firmware/arduino/data/www/$(basename "$fname")"
+        else
+            src="$PROJECT_DIR/$fname"
+        fi
+        if [[ ! -f "$src" ]]; then
+            echo -e "${RED}ERROR: $src missing — run tools/check-games.sh${NC}"
+            exit 1
+        fi
+        _upload "$src" "$fname"
+        _upload "$src.sig" "$fname.sig"
+    done < <(MANIFEST="$MANIFEST" python3 -c "
 import json, os
 m = json.load(open(os.environ['MANIFEST']))
 for name in m['files']:
-    if not name.startswith('www/'):
-        print(name)
-" | while read -r fname; do
-    rsync -avz --chmod=F644 "$PROJECT_DIR/$fname" "$REMOTE_HOST:$REMOTE_DIR/$fname"
-    rsync -avz --chmod=F644 "$PROJECT_DIR/$fname.sig" "$REMOTE_HOST:$REMOTE_DIR/$fname.sig"
-done
+    print(name)
+")
 
-ssh "$REMOTE_HOST" "mkdir -p $REMOTE_DIR/www"
-MANIFEST="$MANIFEST" python3 -c "
-import json, os
-m = json.load(open(os.environ['MANIFEST']))
-for name in m['files']:
-    if name.startswith('www/'):
-        print(name)
-" | while read -r fname; do
-    # Ship the TRACKED, freshness-checked archive (firmware/arduino/data/www/),
-    # not the gitignored games/*.gz build intermediate. check-games.sh verifies
-    # exactly this copy against the source, so what is gated is what is shipped;
-    # uploadfs bundles the same file. Previously deploy uploaded games/*.gz,
-    # which nothing gated — a stale one would be pinned onto the device forever.
-    src="$PROJECT_DIR/firmware/arduino/data/www/$(basename "$fname")"
-    if [[ ! -f "$src" ]]; then
-        echo -e "${RED}ERROR: $src missing — run tools/check-games.sh${NC}"
-        exit 1
-    fi
-    rsync -avz --chmod=F644 "$src" "$REMOTE_HOST:$REMOTE_DIR/$fname"
-    rsync -avz --chmod=F644 "$src.sig" "$REMOTE_HOST:$REMOTE_DIR/$fname.sig"
-done
+    # Not in the manifest: devices fetch it by its fixed name.
+    _upload "$REMOTE_SETTINGS" settings.json
 
-# Manifest last — it is what makes the new versions visible to devices.
-rsync -avz --chmod=F644 "$MANIFEST" "$REMOTE_HOST:$REMOTE_DIR/manifest.json"
-rsync -avz --chmod=F644 "$MANIFEST.sig" "$REMOTE_HOST:$REMOTE_DIR/manifest.json.sig"
+    # Manifest last — it is what makes the new versions visible to devices.
+    _upload "$MANIFEST" manifest.json
+    _upload "$MANIFEST.sig" manifest.json.sig
+}
+
+for target in "${DEPLOY_TARGETS[@]}"; do
+    REMOTE_OTA="${target%%|*}/ota"
+    RSYNC_SSH="${target#*|}"
+    _deploy_to
+done
 
 # --- Verify ---
 #
