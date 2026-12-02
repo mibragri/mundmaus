@@ -123,6 +123,16 @@ if grep -q '"firmware.bin"' "$MANIFEST"; then
     fi
 fi
 
+# --- Shipped bytes ---
+# Firmware from 4.2.18 on installs a file only if it has exactly the file_sha256
+# and file_size the signed manifest lists. A .gz rebuilt after the manifest would
+# be rejected by every such device.
+echo -e "\n${YELLOW}--- Files match manifest ---${NC}"
+if ! python3 "$SCRIPT_DIR/update_manifest.py" --check-shipped; then
+    echo -e "${RED}Files to upload and manifest.json disagree. Aborting deploy.${NC}"
+    exit 1
+fi
+
 # --- Game quality gates (skip with --skip-test) ---
 if [[ "${1:-}" != "--skip-test" ]]; then
     echo -e "\n${YELLOW}--- Static game checks ---${NC}"
@@ -156,11 +166,13 @@ if [[ "${1:-}" != "--skip-test" ]]; then
 fi
 
 # --- Sign ---
-# Detached signatures. The running firmware ignores them while the certificate
-# check succeeds, and requires them the moment that check fails. A deploy
-# without them would leave the fallback with nothing it can accept.
+# Detached signatures. From 4.2.18 on the firmware requires them for
+# manifest.json and settings.json on every fetch, and checks all other files
+# against the hashes in the signed manifest. 4.2.17 still needs the per-file
+# .sig whenever its certificate check fails. Without them devices accept nothing.
 echo -e "\n${YELLOW}--- Signing OTA payloads ---${NC}"
 python3 "$SCRIPT_DIR/sign_ota.py" "$MANIFEST" || exit 1
+python3 "$SCRIPT_DIR/sign_ota.py" "$REMOTE_SETTINGS" || exit 1
 while read -r fname; do
     if [[ "$fname" == www/* ]]; then
         src="$PROJECT_DIR/firmware/arduino/data/www/$(basename "$fname")"
@@ -222,6 +234,7 @@ for name in m['files']:
 ")
 
     # Not in the manifest: devices fetch it by its fixed name.
+    _upload "$REMOTE_SETTINGS.sig" settings.json.sig
     _upload "$REMOTE_SETTINGS" settings.json
 
     # Manifest last — it is what makes the new versions visible to devices.
@@ -267,6 +280,11 @@ if ! curl -sfI "$OTA_URL/manifest.json.sig" > /dev/null; then
     exit 1
 fi
 echo -e "  ${GREEN}manifest.json.sig present${NC}"
+if ! curl -sfI "$OTA_URL/settings.json.sig" > /dev/null; then
+    echo -e "${RED}ERROR: settings.json.sig is not retrievable.${NC}"
+    exit 1
+fi
+echo -e "  ${GREEN}settings.json.sig present${NC}"
 
 # Every file the manifest points at must actually be retrievable.
 MISSING=0

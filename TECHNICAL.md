@@ -295,8 +295,17 @@ Signaturen (`<datei>.sig`). Das Portal zeigt verfuegbare Updates an — der User
   Station-Modus, Rollback auf das vorige Image. OTA-Netzabrufe laufen nacheinander, nie zwei
   TLS-Verbindungen zugleich: zwei passen nicht in den Speicher.
   Ab 4.2.17 prueft der Updater das Zertifikat gegen ISRG Root X1 (`include/ota_ca.h`).
-  Scheitert die Pruefung, holt er die Datei ungeprueft und behaelt sie nur, wenn ihre
-  `<datei>.sig` zum eingebauten oeffentlichen Schluessel passt (`include/ota_pubkey.h`).
+  Scheitert die Pruefung, holt er die Datei ohne Zertifikat.
+  Ab 4.2.18 ist das Zertifikat nur Transport; vertraut wird allein dem Signaturschluessel,
+  denn Server und DNS-Zone koennen in fremde Haende geraten:
+  - `manifest.json` und `settings.json` nimmt das Geraet nur mit gueltiger `.sig`
+    (eingebauter oeffentlicher Schluessel, `include/ota_pubkey.h`).
+  - Jede andere Datei muss genau die Groesse und den SHA-256 haben, die das signierte
+    Manifest unter ihrem Namen nennt (`file_size`, `file_sha256`).
+  - Installiert werden nur `firmware.bin` und `www/<name>.gz`. Groessengrenzen: Manifest
+    16 KB, `settings.json` 4 KB, Spieldatei 256 KB, Firmware die App-Partition.
+  4.2.17 prueft die Signatur nur, wenn die Zertifikatspruefung scheitert, und braucht dafuer
+  die `.sig` jeder Datei.
 - **MicroPython**: `.bak`-Dateien + `boot.py` Counter + Recovery-AP
 
 ### Deploy-Workflow
@@ -307,12 +316,13 @@ Signaturen (`<datei>.sig`). Das Portal zeigt verfuegbare Updates an — der User
    Pruefstand (unten), dann `cp firmware/arduino/.pio/build/esp32/firmware.bin firmware.bin`.
    Was auf dem Pruefstand lief, ist das Release: ein spaeterer Neubau braucht eine neue
    Version und einen neuen Lauf.
-3. `tools/update_manifest.py` — Versionen bumpen, sha256 von `firmware.bin` eintragen
+3. `tools/update_manifest.py` — Versionen bumpen; traegt zu jeder Datei `file_sha256` und
+   `file_size` der hochzuladenden Bytes ein (`firmware.bin`, `firmware/arduino/data/www/*.gz`)
 4. `tools/deploy-ota.sh` — Manifest + Dateien auf mundmaus.de deployen; bricht ab, wenn
-   `firmware.bin` nicht das im Manifest verzeichnete Binary ist. Signiert jede Datei des
-   Manifests und das Manifest selbst mit `~/data/mundmaus/ota_signing_key.pem` (Rechte 600,
-   ausserhalb des Repos)
-   und laedt die `.sig` mit hoch
+   `firmware.bin` nicht das im Manifest verzeichnete Binary ist oder eine hochzuladende Datei
+   nicht mehr zu ihrem `file_sha256` passt. Signiert jede Datei des Manifests, das Manifest
+   selbst und `settings.json` mit `~/data/mundmaus/ota_signing_key.pem` (Rechte 600,
+   ausserhalb des Repos) und laedt die `.sig` mit hoch
 5. Das Geraet prueft beim naechsten Boot und danach alle 3 Stunden
 
 **Basic-Auth-Zugangsdaten** liegen je Variante woanders: Arduino als Build-Flag
@@ -322,7 +332,8 @@ genau diese sein, sonst bekaemen ausgelieferte Geraete keine Updates mehr; schue
 koennen sie nichts, denn sie stehen in der oeffentlich abrufbaren `firmware.bin`.
 
 **Fernkonfiguration:** `ota/settings.json` im Repo wird bei jedem Deploy als
-`/ota/settings.json` mit hochgeladen. Die Geraete laden sie und uebernehmen die Werte.
+`/ota/settings.json` mit hochgeladen, samt Signatur. Die Geraete laden sie und uebernehmen
+die Werte, ab 4.2.18 nur mit gueltiger Signatur.
 
 ### Pruefstand vor jedem OTA
 

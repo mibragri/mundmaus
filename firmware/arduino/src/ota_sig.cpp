@@ -44,20 +44,16 @@ void otaHashUpdate(const uint8_t* data, size_t len) {
     if (mbedtls_sha256_update(&g_sha, data, len) != 0) g_active = false;
 }
 
-bool otaHashMatches(const char* sigB64) {
-    unsigned char hash[32];
-    if (!g_active || mbedtls_sha256_finish(&g_sha, hash) != 0) {
-        if (g_active) mbedtls_sha256_free(&g_sha);
-        g_active = false;
-        return false;
-    }
-    mbedtls_sha256_free(&g_sha);
+bool otaHashFinish(uint8_t out[32]) {
+    const bool ok = g_active && mbedtls_sha256_finish(&g_sha, out) == 0;
+    if (g_active) mbedtls_sha256_free(&g_sha);
     g_active = false;
-    return _verifyHash(hash, sigB64);
+    return ok;
 }
 
 bool otaSignatureOk(const uint8_t* msg, size_t len, const char* sigB64) {
+    unsigned char hash[32];
     otaHashReset();
     otaHashUpdate(msg, len);
-    return otaHashMatches(sigB64);
+    return otaHashFinish(hash) && _verifyHash(hash, sigB64);
 }

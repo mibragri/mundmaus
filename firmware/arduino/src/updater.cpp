@@ -228,8 +228,8 @@ static bool _beginHttps(HTTPClient& http, const String& url) {
 }
 
 // The unchecked connection. HTTPClient::begin(url) on https calls setInsecure().
-// Used only after the certificate check failed, and the body is kept only when
-// its .sig matches the key compiled into this image.
+// Used after the certificate check failed, and for the .sig files, which carry
+// their own proof.
 static bool _beginInsecure(HTTPClient& http, const String& url) {
     http.setConnectTimeout(8000);
     http.setTimeout(15000);
@@ -242,36 +242,64 @@ static bool _beginInsecure(HTTPClient& http, const String& url) {
     return true;
 }
 
-// On HTTP 200, leaves http positioned at the body and sets sigRequired when
-// that 200 came from the unchecked fallback. 404 is returned as-is: the
+// What the device trusts. A valid certificate proves only that the bytes came
+// from whoever holds mundmaus.de, and the server or the DNS zone can change
+// hands. So the certificate is transport, and trust comes from the signing key,
+// which never leaves the build machine:
+// - manifest.json and settings.json need a valid detached .sig;
+// - every other file must have exactly the size and SHA-256 that the signed
+//   manifest lists under its name. That also stops signed bytes of one file or
+//   version from being served under another name.
+// Until 4.2.17 the signature counted only when the certificate check failed, so
+// whoever held the server could install anything.
+static constexpr int MAX_MANIFEST_BYTES = 16 * 1024;
+static constexpr int MAX_SETTINGS_BYTES = 4 * 1024;
+static constexpr int MAX_SIG_BYTES      = 256;         // base64 DER ECDSA P-256: about 96
+static constexpr int MAX_GAME_BYTES     = 256 * 1024;  // largest game today is about 20 KB
+static constexpr int MAX_FIRMWARE_BYTES = 0x180000;    // app partition, partitions_ota.csv
+
+// On HTTP 200, leaves http positioned at the body and sets viaFallback when
+// that 200 came from the unchecked connection. 404 is returned as-is: the
 // certificate path reached the server and the file is absent. Any other
 // result, including a failed handshake, retries once without a certificate.
-static int _openGet(HTTPClient& http, const String& url, bool& sigRequired) {
-    sigRequired = false;
+static int _openGet(HTTPClient& http, const String& url, bool& viaFallback) {
+    viaFallback = false;
     if (_beginHttps(http, url)) {
         const int code = http.GET();
         if (code == 200 || code == 404) return code;
-        Serial.printf("  OTA: HTTP %d, Signatur-Fallback\n", code);
+        Serial.printf("  OTA: HTTP %d, ohne Zertifikat nochmal\n", code);
         http.end();
     } else {
-        Serial.println("  OTA: Zertifikat abgelehnt, Signatur-Fallback");
+        Serial.println("  OTA: Zertifikat abgelehnt, ohne Zertifikat nochmal");
     }
-    sigRequired = true;
+    viaFallback = true;
     if (!_beginInsecure(http, url)) return -1;
     return http.GET();
+}
+
+// Reads a small body whole, only if the server announced its length and that
+// length is within maxBytes. getString() alone would read whatever arrives.
+static bool _readBody(HTTPClient& http, int maxBytes, String& out) {
+    const int size = http.getSize();
+    if (size <= 0 || size > maxBytes) {
+        Serial.printf("  OTA: Groesse %d abgelehnt (Grenze %d)\n", size, maxBytes);
+        return false;
+    }
+    out = http.getString();
+    return (int)out.length() == size;
 }
 
 static bool _signatureMatches(const String& url, const uint8_t* msg, size_t len) {
     HTTPClient sigHttp;
     if (!_beginInsecure(sigHttp, _sigUrl(url))) return false;
     const int code = sigHttp.GET();
-    if (code != 200) {
-        Serial.printf("  OTA: Signatur HTTP %d\n", code);
-        sigHttp.end();
+    String sig;
+    const bool read = code == 200 && _readBody(sigHttp, MAX_SIG_BYTES, sig);
+    sigHttp.end();
+    if (!read) {
+        Serial.printf("  OTA: Signatur HTTP %d, nicht lesbar\n", code);
         return false;
     }
-    String sig = sigHttp.getString();
-    sigHttp.end();
     sig.trim();
     if (!otaSignatureOk(msg, len, sig.c_str())) {
         Serial.println("  OTA: Signatur abgelehnt");
@@ -281,23 +309,42 @@ static bool _signatureMatches(const String& url, const uint8_t* msg, size_t len)
     return true;
 }
 
-static bool _hashSignatureMatches(const String& url) {
-    HTTPClient sigHttp;
-    if (!_beginInsecure(sigHttp, _sigUrl(url))) return false;
-    const int code = sigHttp.GET();
-    if (code != 200) {
-        Serial.printf("  OTA: Signatur HTTP %d\n", code);
-        sigHttp.end();
+// Finishes the running hash and compares it with the manifest's lowercase hex.
+static bool _hashMatches(const String& expectedHex) {
+    uint8_t digest[32];
+    if (!otaHashFinish(digest)) return false;
+    char hex[65];
+    for (int i = 0; i < 32; ++i) snprintf(hex + 2 * i, 3, "%02x", digest[i]);
+    if (expectedHex != hex) {
+        Serial.println("  OTA: Inhalt passt nicht zum Hash im Manifest");
         return false;
     }
-    String sig = sigHttp.getString();
-    sigHttp.end();
-    sig.trim();
-    if (!otaHashMatches(sig.c_str())) {
-        Serial.println("  OTA: Signatur abgelehnt");
-        return false;
+    return true;
+}
+
+static bool _isHexHash(const String& s) {
+    if (s.length() != 64) return false;
+    for (unsigned i = 0; i < s.length(); ++i) {
+        const char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
     }
-    Serial.println("  OTA: Signatur gueltig");
+    return true;
+}
+
+// The only names the device installs: firmware.bin as firmware, and
+// www/<name>.gz with a plain file name. Anything else could reach other
+// LittleFS paths.
+static bool _isInstallableName(const String& name, bool isFirmware) {
+    if (isFirmware) return name == "firmware.bin";
+    if (!name.startsWith("www/") || !name.endsWith(".gz") || name.indexOf("..") >= 0) return false;
+    const String base = name.substring(4, name.length() - 3);
+    if (base.length() == 0) return false;
+    for (unsigned i = 0; i < base.length(); ++i) {
+        const char c = base[i];
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                        c == '.' || c == '-' || c == '_';
+        if (!ok) return false;
+    }
     return true;
 }
 
@@ -319,24 +366,28 @@ CheckResult checkManifest(const String& telemetry) {
     }
 
     HTTPClient http;
-    bool sigRequired = false;
-    const int code = _openGet(http, url, sigRequired);
+    bool viaFallback = false;
+    const int code = _openGet(http, url, viaFallback);
     if (code != 200) {
         Serial.printf("  OTA: manifest HTTP %d\n", code);
         http.end();
         return result;
     }
 
-    String body = http.getString();
+    String body;
+    const bool read = _readBody(http, MAX_MANIFEST_BYTES, body);
     http.end();
-    if (sigRequired && !_signatureMatches(url, reinterpret_cast<const uint8_t*>(body.c_str()), body.length())) {
+    if (!read || !_signatureMatches(url, reinterpret_cast<const uint8_t*>(body.c_str()), body.length())) {
         return result;
     }
-    if (!sigRequired) {
+    // verified: the new image proved it can do a certificate-checked TLS
+    // handshake (main.cpp confirms an update only then). The signature is
+    // required either way.
+    if (!viaFallback) {
         result.verified = true;
-        Serial.println("  OTA: Manifest per Zertifikat geladen");
+        Serial.println("  OTA: Manifest signiert, per Zertifikat geladen");
     } else {
-        Serial.println("  OTA: Manifest per Signatur geladen");
+        Serial.println("  OTA: Manifest signiert, ohne Zertifikat geladen");
     }
 
     JsonDocument manifest;
@@ -383,6 +434,15 @@ CheckResult checkManifest(const String& telemetry) {
         int remoteVer = kv.value()["version"] | 0;
         // cppcheck-suppress badBitmaskCheck -- ArduinoJson's operator| returns the default for a missing key; cppcheck sees no library headers
         bool isFirmware = kv.value()["firmware"] | false;
+        const String fileHash = kv.value()["file_sha256"] | "";
+        // cppcheck-suppress badBitmaskCheck -- ArduinoJson's operator| returns the default for a missing key; cppcheck sees no library headers
+        const int fileSize = kv.value()["file_size"] | 0;
+        const int maxSize = isFirmware ? MAX_FIRMWARE_BYTES : MAX_GAME_BYTES;
+        if (!_isInstallableName(fname, isFirmware) || !_isHexHash(fileHash) ||
+            fileSize <= 0 || fileSize > maxSize) {
+            Serial.printf("  OTA: Manifest-Eintrag %s ungueltig, uebersprungen\n", fname.c_str());
+            continue;
+        }
         int localVer = 0;
 
         auto it = _versions.find(fname);
@@ -427,6 +487,8 @@ CheckResult checkManifest(const String& telemetry) {
             uf.remoteVer = remoteVer;
             uf.firmware  = isFirmware;
             uf.deleteFile = false;
+            uf.sha256    = fileHash;
+            uf.size      = fileSize;
             result.available.push_back(uf);
         }
     }
@@ -510,17 +572,26 @@ bool installGameUpdates(const std::vector<UpdateFile>& files,
         String url = _otaBase() + "/" + uf->name;
         HTTPClient http;
 
-        bool sigRequired = false;
-        const int code = _openGet(http, url, sigRequired);
+        bool viaFallback = false;
+        const int code = _openGet(http, url, viaFallback);
         if (code != 200) {
             Serial.printf("  OTA: download %s HTTP %d\n", uf->name.c_str(), code);
             http.end();
             allOk = false;
             continue;
         }
-        if (sigRequired) otaHashReset();
 
         int contentLen = http.getSize();
+        // The signed manifest names the exact size. A chunked response (no
+        // Content-Length, -1) fails here too: this loop reads the raw TCP
+        // stream, and chunk framing would end up in the file.
+        if (contentLen != uf->size) {
+            Serial.printf("  OTA: %s Groesse %d, Manifest sagt %d\n", uf->name.c_str(), contentLen, uf->size);
+            http.end();
+            allOk = false;
+            continue;
+        }
+        otaHashReset();
 
         // Ensure parent directory exists on LittleFS
         String path = "/" + uf->name;
@@ -586,7 +657,7 @@ bool installGameUpdates(const std::vector<UpdateFile>& files,
                 writeFailed = true;
                 break;
             }
-            if (sigRequired) otaHashUpdate(buf, (size_t)n);
+            otaHashUpdate(buf, (size_t)n);
             written += n;
             if (contentLen > 0) {
                 contentLen -= n;
@@ -605,27 +676,13 @@ bool installGameUpdates(const std::vector<UpdateFile>& files,
         } else if (written == 0) {
             Serial.printf("  OTA: %s empty download\n", uf->name.c_str());
             downloadOk = false;
-        } else if (expectedLen > 0 && written != expectedLen) {
-            // Known Content-Length: must match exactly
+        } else if (written != expectedLen) {
             Serial.printf("  OTA: %s truncated: got %d/%d bytes\n",
                           uf->name.c_str(), written, expectedLen);
             downloadOk = false;
-        } else if (expectedLen < 0) {
-            // No Content-Length means a chunked response (a proxy, a CDN, an
-            // nginx in front of the OTA host). This loop reads the RAW TCP
-            // stream — de-chunking only happens inside HTTPClient's
-            // writeToStream()/getString(), neither of which is used here — so
-            // what got written is the payload interleaved with hex chunk
-            // headers. This branch used to accept any non-zero length, which
-            // atomically renamed a file full of framing over the working copy
-            // and marked it installed: a blank page for the patient that OTA
-            // would never offer to repair. Refuse instead and keep the old file.
-            Serial.printf("  OTA: %s chunked response (no Content-Length) — abgelehnt\n",
-                          uf->name.c_str());
-            downloadOk = false;
         }
 
-        if (downloadOk && sigRequired && !_hashSignatureMatches(url)) {
+        if (downloadOk && !_hashMatches(uf->sha256)) {
             downloadOk = false;
         }
 
@@ -704,21 +761,21 @@ bool installFirmwareUpdate(const UpdateFile& fw,
     Serial.printf("  OTA: downloading firmware %s\n", fw.name.c_str());
 
     HTTPClient http;
-    bool sigRequired = false;
-    const int code = _openGet(http, url, sigRequired);
+    bool viaFallback = false;
+    const int code = _openGet(http, url, viaFallback);
     if (code != 200) {
         Serial.printf("  OTA: firmware HTTP %d\n", code);
         http.end();
         return false;
     }
-    if (sigRequired) otaHashReset();
 
     int contentLen = http.getSize();
-    if (contentLen <= 0) {
-        Serial.println("  OTA: firmware size unknown");
+    if (contentLen != fw.size) {
+        Serial.printf("  OTA: firmware Groesse %d, Manifest sagt %d\n", contentLen, fw.size);
         http.end();
         return false;
     }
+    otaHashReset();
 
     Serial.printf("  OTA: firmware size %d bytes\n", contentLen);
 
@@ -757,7 +814,7 @@ bool installFirmwareUpdate(const UpdateFile& fw,
             http.end();
             return false;
         }
-        if (sigRequired) otaHashUpdate(buf, (size_t)n);
+        otaHashUpdate(buf, (size_t)n);
 
         written += n;
         if (progressCb) {
@@ -767,16 +824,19 @@ bool installFirmwareUpdate(const UpdateFile& fw,
 
     http.end();
 
-    if (sigRequired && !_hashSignatureMatches(url)) {
-        Update.abort();
-        return false;
-    }
-
     // P2-3: Explicit truncation check. The loop above can exit via `break`
     // on read error (n <= 0) with written < contentLen. Without this check,
     // Update.end() may succeed on a partial image and brick the device.
     if (written != contentLen) {
         Serial.printf("  OTA: firmware size mismatch: %d/%d\n", written, contentLen);
+        Update.abort();
+        return false;
+    }
+
+    // Checked only after the download: the image streams into the inactive
+    // partition, which therefore no longer holds the previous firmware. A
+    // rejected image leaves the running one untouched.
+    if (!_hashMatches(fw.sha256)) {
         Update.abort();
         return false;
     }
@@ -827,8 +887,8 @@ int fetchRemoteSettings() {
     String url = _otaBase() + "/settings.json";
 
     HTTPClient http;
-    bool sigRequired = false;
-    const int code = _openGet(http, url, sigRequired);
+    bool viaFallback = false;
+    const int code = _openGet(http, url, viaFallback);
     if (code != 200) {
         // 404 = no remote settings file, not an error
         if (code != 404) {
@@ -838,9 +898,10 @@ int fetchRemoteSettings() {
         return -1;
     }
 
-    String body = http.getString();
+    String body;
+    const bool read = _readBody(http, MAX_SETTINGS_BYTES, body);
     http.end();
-    if (sigRequired && !_signatureMatches(url, reinterpret_cast<const uint8_t*>(body.c_str()), body.length())) {
+    if (!read || !_signatureMatches(url, reinterpret_cast<const uint8_t*>(body.c_str()), body.length())) {
         return -1;
     }
 

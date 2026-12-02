@@ -20,6 +20,8 @@ struct UpdateFile {
     int remoteVer = 0;
     bool firmware   = false;   // true = firmware binary, false = game file
     bool deleteFile = false;   // true = file removed from manifest
+    String sha256;             // file_sha256 from the signed manifest: lowercase hex of the delivered bytes
+    int size = 0;              // file_size from the signed manifest: exact byte count
 };
 
 struct CheckResult {
