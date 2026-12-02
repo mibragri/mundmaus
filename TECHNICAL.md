@@ -284,8 +284,9 @@ N = Neues Spiel  |  K = Kiosk-Modus  |  F = Vollbild
 
 ## OTA-Update-System
 
-Beide Firmware-Varianten pruefen beim Boot `mundmaus.de/ota/manifest.json`
-(Basic Auth). Das Portal zeigt verfuegbare Updates an — der User klickt
+Beide Firmware-Varianten pruefen beim Boot `mundmaus.de/ota/manifest.json`.
+Der Server verlangt keine Anmeldung; was ein Geraet installiert, sichern die
+Signaturen (`<datei>.sig`). Das Portal zeigt verfuegbare Updates an — der User klickt
 "Installieren".
 
 - **Arduino**: ESP-IDF Dual-Partition. Ein neues Image bestaetigt sich erst, wenn es beim
@@ -315,7 +316,13 @@ Beide Firmware-Varianten pruefen beim Boot `mundmaus.de/ota/manifest.json`
 5. Das Geraet prueft beim naechsten Boot und danach alle 3 Stunden
 
 **Basic-Auth-Zugangsdaten** liegen je Variante woanders: Arduino als Build-Flag
-`OTA_AUTH_B64`, MicroPython in `ota_auth.py` (gitignored, nicht im Repo).
+`OTA_AUTH_B64`, MicroPython in `ota_auth.py` (gitignored, nicht im Repo). Die
+Geraete senden sie mit, der Server prueft sie nicht. Verlangte er sie, muessten es
+genau diese sein, sonst bekaemen ausgelieferte Geraete keine Updates mehr; schuetzen
+koennen sie nichts, denn sie stehen in der oeffentlich abrufbaren `firmware.bin`.
+
+**Fernkonfiguration:** `ota/settings.json` im Repo wird bei jedem Deploy als
+`/ota/settings.json` mit hochgeladen. Die Geraete laden sie und uebernehmen die Werte.
 
 ### Pruefstand vor jedem OTA
 

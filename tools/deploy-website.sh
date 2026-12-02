@@ -5,7 +5,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WEBSITE_DIR="$(dirname "$SCRIPT_DIR")/website"
-REMOTE="mbs:/srv/mundmaus/"
+# Servers to publish to, kept outside the repo; see deploy_targets.sh.
+source "$SCRIPT_DIR/deploy_targets.sh"
 
 # Pre-flight: game completeness check
 if ! bash "$SCRIPT_DIR/check-games.sh"; then
@@ -37,11 +38,13 @@ done
 
 # '/ota/' is anchored: it protects the OTA tree at the deploy root, rather than
 # any directory named 'ota' at any depth.
-RSYNC_ARGS=(-av --delete --exclude='/ota/')
+RSYNC_ARGS=(-av --delete --exclude='/ota/' --chmod=D755,F644)
 
 echo "Deploying mundmaus.de..."
-echo "--- dry run (nothing changed yet) ---"
-rsync "${RSYNC_ARGS[@]}" --dry-run "$WEBSITE_DIR/" "$REMOTE"
+for target in "${DEPLOY_TARGETS[@]}"; do
+    echo "--- dry run for ${target%%|*}/ (nothing changed yet) ---"
+    rsync "${RSYNC_ARGS[@]}" -e "${target#*|}" --dry-run "$WEBSITE_DIR/" "${target%%|*}/"
+done
 
 if [[ "${1:-}" != "--yes" ]]; then
     read -rp "Apply the above to the LIVE site? [y/N] " reply
@@ -51,5 +54,7 @@ if [[ "${1:-}" != "--yes" ]]; then
     fi
 fi
 
-rsync "${RSYNC_ARGS[@]}" "$WEBSITE_DIR/" "$REMOTE"
+for target in "${DEPLOY_TARGETS[@]}"; do
+    rsync "${RSYNC_ARGS[@]}" -e "${target#*|}" "$WEBSITE_DIR/" "${target%%|*}/"
+done
 echo "Done. Check: https://mundmaus.de"
