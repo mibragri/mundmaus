@@ -2,8 +2,9 @@
 """Write a detached ECDSA P-256 signature for an OTA file.
 
 The signature is the base64 of the DER signature over the SHA-256 of the
-file bytes, in <path>.sig. The firmware checks it only when the certificate
-check failed. The private key is ~/data/mundmaus/ota_signing_key.pem
+file bytes, in <path>.sig. Firmware from 4.2.18 on checks it for manifest.json
+and settings.json on every fetch; 4.2.17 checks it for every file, but only when
+the certificate check failed. The private key is ~/data/mundmaus/ota_signing_key.pem
 (mode 600), outside the repository.
 """
 

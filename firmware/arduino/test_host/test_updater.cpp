@@ -168,7 +168,7 @@ static void t8b23Confirm() {
   g_httpFailNext = 2;  // first attempt: checked connection and fallback both fail
   auto r = Updater::checkManifestVerified("", 3, 15000);
   CHECK(r.verified, "zweiter Versuch per Zertifikat bestaetigt das Image");
-  CHECK(g_httpGets == 3, "dafuer genau ein weiterer Abruf");
+  CHECK(g_httpGets == 4, "dafuer genau ein weiterer Abruf (Manifest und .sig)");
 
   resetFakes(); serveManifest(4214); g_files = games;
   g_httpFailNext = 1000;  // server gone for good
@@ -186,7 +186,7 @@ static void t8b23Confirm() {
 
   resetFakes(); serveManifest(4214); g_files = games;
   r = Updater::checkManifestVerified("", 3, 15000);
-  CHECK(r.verified && g_httpGets == 1, "Kontrolle: klappt der erste Abruf, gibt es keinen zweiten");
+  CHECK(r.verified && g_httpGets == 2, "Kontrolle: klappt der erste Abruf, gibt es keinen zweiten (nur Manifest und .sig)");
 }
 
 // --- 2dcc: every payload needs the signature, a valid certificate is transport only ----------

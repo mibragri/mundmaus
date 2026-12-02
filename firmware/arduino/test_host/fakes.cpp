@@ -115,7 +115,6 @@ std::string sha256Hex(const std::string& data) {
 void otaHashReset() { g_hash.reset(); }
 void otaHashUpdate(const uint8_t* data, size_t len) { g_hash.update(data, len); }
 bool otaHashFinish(uint8_t out[32]) { g_hash.finish(out); return true; }
-bool otaHashMatches(const char*) { return g_sigOk; }
 bool otaSignatureOk(const uint8_t*, size_t, const char*) { return g_sigOk; }
 
 void resetFakes() {

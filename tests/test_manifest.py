@@ -14,7 +14,15 @@ from pathlib import Path
 
 import pytest
 
-from update_manifest import scan_files, compute_hash, firmware_problem, update_manifest
+from update_manifest import scan_files, compute_hash, firmware_problem, shipped_problems, update_manifest
+
+
+def _shipped(project_dir, name, data):
+    """The archive deploy-ota.sh uploads for games/<name>: firmware/arduino/data/www/<name>.gz."""
+    www = project_dir / 'firmware' / 'arduino' / 'data' / 'www'
+    www.mkdir(parents=True, exist_ok=True)
+    (www / f'{name}.gz').write_bytes(data)
+    return www / f'{name}.gz'
 
 
 @pytest.fixture
@@ -23,6 +31,8 @@ def project_dir(tmp_path):
     (tmp_path / 'games').mkdir()
     (tmp_path / 'games' / 'chess.html').write_text('<html>chess</html>')
     (tmp_path / 'games' / 'memo.html').write_text('<html>memo</html>')
+    _shipped(tmp_path, 'chess.html', b'gz-chess')
+    _shipped(tmp_path, 'memo.html', b'gz-memo')
     # None of these may reach the manifest.
     (tmp_path / 'main.py').write_text('# main')
     (tmp_path / 'boot.py').write_text('# boot')
@@ -258,6 +268,8 @@ def test_shared_scripts_come_before_the_pages_that_load_them(project_dir):
     connection to the device; listed first, the scripts are in place before any page needs them."""
     (project_dir / 'games' / 'device-link.js').write_text('// link')
     (project_dir / 'games' / 'conn-guard.js').write_text('// guard')
+    _shipped(project_dir, 'device-link.js', b'gz-link')
+    _shipped(project_dir, 'conn-guard.js', b'gz-guard')
     manifest_path = project_dir / 'manifest.json'
     update_manifest(project_dir, manifest_path)
 
@@ -266,3 +278,62 @@ def test_shared_scripts_come_before_the_pages_that_load_them(project_dir):
     pages = [i for i, n in enumerate(names) if n.endswith('.html.gz')]
     assert scripts and pages
     assert max(scripts) < min(pages), names
+
+
+# ── delivered bytes: file_sha256 / file_size (firmware 4.2.18 installs nothing else) ──────────
+
+def test_game_entries_carry_hash_and_size_of_the_shipped_archive(project_dir):
+    """The device compares each download with these two fields of the signed manifest. They describe
+    the .gz that deploy-ota.sh uploads, not the .html source that 'sha256' tracks for the bump."""
+    update_manifest(project_dir, project_dir / 'manifest.json')
+    entry = json.loads((project_dir / 'manifest.json').read_text())['files']['www/chess.html.gz']
+    shipped = project_dir / 'firmware' / 'arduino' / 'data' / 'www' / 'chess.html.gz'
+    assert entry['file_sha256'] == compute_hash(shipped)
+    assert entry['file_size'] == shipped.stat().st_size
+
+
+def test_firmware_entry_carries_hash_and_size_of_the_binary(project_dir):
+    _released(project_dir)
+    entry = json.loads((project_dir / 'manifest.json').read_text())['files']['firmware.bin']
+    assert entry['file_sha256'] == compute_hash(project_dir / 'firmware.bin')
+    assert entry['file_size'] == 128
+
+
+def test_a_game_without_shipped_archive_fails_loudly(project_dir):
+    """Without the archive the entry would carry no hash, and the device would skip the file."""
+    (project_dir / 'firmware' / 'arduino' / 'data' / 'www' / 'memo.html.gz').unlink()
+    with pytest.raises(SystemExit):
+        update_manifest(project_dir, project_dir / 'manifest.json')
+
+
+def test_a_rebuilt_archive_does_not_bump_the_version(project_dir):
+    """gzip output can differ between runs for the same source. The device installs by version, so
+    only the source decides the bump; the new archive just gets its hash recorded."""
+    manifest_path = project_dir / 'manifest.json'
+    update_manifest(project_dir, manifest_path)
+    shipped = _shipped(project_dir, 'chess.html', b'gz-chess, rebuilt')
+    update_manifest(project_dir, manifest_path)
+    entry = json.loads(manifest_path.read_text())['files']['www/chess.html.gz']
+    assert entry['version'] == 1
+    assert entry['file_sha256'] == compute_hash(shipped)
+
+
+def test_shipped_files_matching_the_manifest_pass(project_dir):
+    update_manifest(project_dir, project_dir / 'manifest.json')
+    assert shipped_problems(project_dir) == []
+
+
+def test_an_archive_rebuilt_after_the_manifest_is_reported(project_dir):
+    """Deployed as is, every device would reject the file: its bytes no longer match the manifest."""
+    update_manifest(project_dir, project_dir / 'manifest.json')
+    _shipped(project_dir, 'memo.html', b'gz-memo, rebuilt later')
+    problems = shipped_problems(project_dir)
+    assert len(problems) == 1 and 'www/memo.html.gz' in problems[0], problems
+
+
+def test_an_entry_without_file_hash_is_reported(project_dir):
+    update_manifest(project_dir, project_dir / 'manifest.json')
+    m = json.loads((project_dir / 'manifest.json').read_text())
+    del m['files']['www/chess.html.gz']['file_sha256']
+    (project_dir / 'manifest.json').write_text(json.dumps(m))
+    assert any('www/chess.html.gz' in p for p in shipped_problems(project_dir))

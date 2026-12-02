@@ -16,6 +16,28 @@ from pathlib import Path
 GAME_DIR = 'games'  # Source dir in repo (mapped to www/ on ESP32)
 FIRMWARE_NAME = 'firmware.bin'
 PLATFORMIO_INI = Path('firmware/arduino/platformio.ini')
+# The archives deploy-ota.sh uploads for www/<name>.gz (check-games.sh keeps them in step with games/).
+SHIPPED_WWW = Path('firmware/arduino/data/www')
+
+
+def shipped_path(project_dir, name):
+    """The local file deploy-ota.sh uploads under this manifest name."""
+    project_dir = Path(project_dir)
+    if name.startswith('www/'):
+        return project_dir / SHIPPED_WWW / name[len('www/'):]
+    return project_dir / name
+
+
+def _with_shipped(entry, path):
+    """Adds file_sha256 and file_size: the bytes the device must receive under this name.
+
+    Firmware from 4.2.18 on installs a file only when its download has exactly this size and hash.
+    The manifest is signed, so this binds every file to the key; 'sha256' of a game is the hash of
+    its .html source and only decides the version bump.
+    """
+    entry['file_sha256'] = compute_hash(path)
+    entry['file_size'] = path.stat().st_size
+    return entry
 
 
 def compute_hash(filepath):
@@ -84,8 +106,8 @@ def update_manifest(project_dir, manifest_path=None):
     that made each device rewrite its whole LittleFS game set. Versions were also
     not reproducible — two machines produced different manifests from the same
     source. Keeping the hash in the committed manifest makes the file
-    self-contained, and the firmware ignores unknown keys (updater.cpp reads only
-    "version" and "firmware" via ArduinoJson's default operator).
+    self-contained, and the firmware ignores unknown keys (updater.cpp reads
+    "version", "firmware", "file_sha256" and "file_size").
     """
     project_dir = Path(project_dir)
     if manifest_path is None:
@@ -115,7 +137,12 @@ def update_manifest(project_dir, manifest_path=None):
         else:
             version = old_ver                # unchanged
 
-        entry = {'version': version, 'sha256': h}
+        shipped = shipped_path(project_dir, name)
+        if not shipped.is_file():
+            raise SystemExit(
+                f"ERROR: {shipped} is missing — run tools/check-games.sh, which builds it. Without it "
+                f"{name} gets no file_sha256 and devices skip it.")
+        entry = _with_shipped({'version': version, 'sha256': h}, shipped)
         if f['firmware']:
             entry['firmware'] = True
         new_files[name] = entry
@@ -140,6 +167,7 @@ def update_manifest(project_dir, manifest_path=None):
             # manifest advertises; the manifest carried neither before.
             entry['sha256'] = compute_hash(firmware_path)
             entry['size'] = firmware_path.stat().st_size
+            _with_shipped(entry, firmware_path)
         new_files[FIRMWARE_NAME] = entry
 
     # The device installs in this order and keeps going past a failed download
@@ -187,10 +215,33 @@ def firmware_problem(project_dir, manifest_path=None):
     return ''
 
 
+def shipped_problems(project_dir, manifest_path=None):
+    """One line per manifest entry whose local file differs from its file_sha256 / file_size.
+
+    Deployed like that, every device from 4.2.18 on would reject the file.
+    """
+    project_dir = Path(project_dir)
+    manifest_path = Path(manifest_path) if manifest_path else project_dir / 'manifest.json'
+    problems = []
+    for name, entry in json.loads(manifest_path.read_text()).get('files', {}).items():
+        path = shipped_path(project_dir, name)
+        if 'file_sha256' not in entry or 'file_size' not in entry:
+            problems.append(f"{name}: no file_sha256/file_size in manifest.json — run tools/update_manifest.py")
+        elif not path.is_file():
+            problems.append(f"{name}: {path} is missing")
+        elif compute_hash(path) != entry['file_sha256'] or path.stat().st_size != entry['file_size']:
+            problems.append(f"{name}: {path} changed after manifest.json was written — "
+                            f"run tools/update_manifest.py")
+    return problems
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--check-firmware', action='store_true',
                         help='change nothing; fail unless manifest.json describes firmware.bin')
+    parser.add_argument('--check-shipped', action='store_true',
+                        help='change nothing; fail unless every file to upload matches its '
+                             'file_sha256 and file_size in manifest.json')
     args = parser.parse_args()
     project_dir = Path(__file__).parent.parent
     manifest_path = project_dir / 'manifest.json'
@@ -199,6 +250,11 @@ def main():
         if problem := firmware_problem(project_dir, manifest_path):
             raise SystemExit(f"ERROR: {problem}")
         print("  firmware.bin is the build manifest.json records")
+        return
+    if args.check_shipped:
+        if problems := shipped_problems(project_dir, manifest_path):
+            raise SystemExit("ERROR:\n  " + "\n  ".join(problems))
+        print("  every file to upload matches manifest.json")
         return
 
     manifest = update_manifest(project_dir, manifest_path)
