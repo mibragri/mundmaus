@@ -35,7 +35,9 @@ class HTTPClient {
     if (left > 0) return -1;
     if (checked_ && g_httpCertFails) return -1;
     const auto it = g_http.find(url_);
-    return it != g_http.end() ? it->second.first : 404;
+    if (it == g_http.end()) return 404;
+    c_.load(it->second.second);
+    return it->second.first;
   }
   String getString() { const auto it = g_http.find(url_); return String(it != g_http.end() ? it->second.second.c_str() : ""); }
   void end() { if (open_) { open_ = false; --g_httpOpen; } }

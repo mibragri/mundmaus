@@ -6,11 +6,33 @@
 #include "updater.h"
 #include "fakes.h"
 
-static const std::string MANIFEST_URL = std::string(Config::OTA_BASE_URL) + "/manifest.json";
+static const std::string BASE = Config::OTA_BASE_URL;
+static const std::string MANIFEST_URL = BASE + "/manifest.json";
 
+// One manifest entry and the bytes the server delivers under its name.
+struct Served { std::string name; int version; std::string body; bool firmware = false; };
+
+static std::string entryJson(const Served& f) {
+  std::string e = "\"" + f.name + "\":{\"version\":" + std::to_string(f.version) +
+                  ",\"file_sha256\":\"" + sha256Hex(f.body) + "\",\"file_size\":" + std::to_string(f.body.size());
+  if (f.firmware) e += ",\"firmware\":true";
+  return e + "}";
+}
+// Serves a manifest listing these files, its signature and the files themselves; signatures count
+// as valid until a test sets g_sigOk = false.
+static void serveFiles(const std::vector<Served>& files) {
+  std::string m = "{\"files\":{";
+  for (size_t i = 0; i < files.size(); ++i) {
+    m += (i ? "," : "") + entryJson(files[i]);
+    g_http[BASE + "/" + files[i].name] = {200, files[i].body};
+  }
+  g_http[MANIFEST_URL] = {200, m + "}}"};
+  g_http[MANIFEST_URL + ".sig"] = {200, "c2ln"};
+  g_sigOk = true;
+}
 static void serveManifest(int fw) {
-  g_http[MANIFEST_URL] = {200, R"({"files":{"www/chess.html.gz":{"version":3},"www/memo.html.gz":{"version":2},)"
-                                R"("firmware.bin":{"version":)" + std::to_string(fw) + R"(,"firmware":true}}})"};
+  serveFiles({{"www/chess.html.gz", 3, "chess-v3"}, {"www/memo.html.gz", 2, "memo-v2"},
+              {"firmware.bin", fw, "firmware-" + std::to_string(fw), true}});
 }
 static void nvsKnowsVersions(int fw) {
   g_nvs["ota_ver"]["schema_version"] = "1";
@@ -167,7 +189,115 @@ static void t8b23Confirm() {
   CHECK(r.verified && g_httpGets == 1, "Kontrolle: klappt der erste Abruf, gibt es keinen zweiten");
 }
 
+// --- 2dcc: every payload needs the signature, a valid certificate is transport only ----------
+// Until 4.2.17 the signature was checked only when the certificate check failed. Whoever held the
+// server or the DNS zone (and with it a valid certificate) could ship any game file, firmware or
+// settings. Now: the manifest and settings.json need a valid .sig, and every file must match the
+// hash and size the signed manifest lists for its name.
+static void t2dccManifest() {
+  std::printf("2dcc Manifest nur mit gueltiger Signatur, auch per Zertifikat\n");
+  const std::set<std::string> games = {"/www/chess.html.gz", "/www/memo.html.gz"};
+  CHECK(sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "Kontrolle: SHA-256 der Testumgebung stimmt");
+
+  resetFakes(); serveManifest(4214); g_files = games;
+  g_sigOk = false;
+  auto r = Updater::checkManifest("");
+  CHECK(r.offline && r.available.empty(), "ungueltige Signatur: Manifest abgelehnt");
+
+  resetFakes(); serveManifest(4214); g_files = games;
+  g_http.erase(MANIFEST_URL + ".sig");
+  CHECK(Updater::checkManifest("").offline, "fehlende Signatur: Manifest abgelehnt");
+
+  resetFakes(); serveManifest(4214); g_files = games;
+  g_http[MANIFEST_URL].second += std::string(20000, ' ');  // still valid JSON
+  CHECK(Updater::checkManifest("").offline, "Manifest ueber der Groessengrenze wird nicht gelesen");
+
+  resetFakes(); serveManifest(4214); g_files = games;
+  r = Updater::checkManifest("");
+  CHECK(!r.offline && r.verified, "Kontrolle: signiert und per Zertifikat -> geladen und bestaetigt");
+}
+
+static void t2dccEntries() {
+  std::printf("2dcc Manifest-Eintraege: Name, Hash, Groesse\n");
+  resetFakes();
+  serveFiles({{"www/chess.html.gz", 3, "chess-v3"}, {"www/../nvs.gz", 1, "x"}, {"config/a.gz", 1, "x"},
+              {"www/sub/a.gz", 1, "x"}, {"www/.gz", 1, "x"}, {"www/evil.bin", 9999, "x", true}});
+  auto r = Updater::checkManifest("");
+  CHECK(offered(r, "www/chess.html.gz"), "Kontrolle: www/<name>.gz wird angeboten");
+  CHECK(!offered(r, "www/../nvs.gz") && !offered(r, "config/a.gz") && !offered(r, "www/sub/a.gz") &&
+        !offered(r, "www/.gz"), "Namen ausserhalb von www/<name>.gz werden nicht angeboten");
+  CHECK(!offered(r, "www/evil.bin"), "Firmware nur unter firmware.bin");
+
+  resetFakes();
+  g_http[MANIFEST_URL] = {200, R"({"files":{"www/chess.html.gz":{"version":3},)"
+                               R"("www/memo.html.gz":{"version":2,"file_sha256":"00","file_size":7},)"
+                               R"("www/big.html.gz":{"version":1,"file_sha256":")" + sha256Hex("x") +
+                               R"(","file_size":300000}}})"};
+  g_http[MANIFEST_URL + ".sig"] = {200, "c2ln"}; g_sigOk = true;
+  r = Updater::checkManifest("");
+  CHECK(!r.offline, "Kontrolle: das Manifest selbst wird angenommen");
+  CHECK(!offered(r, "www/chess.html.gz"), "Eintrag ohne Hash wird nicht angeboten");
+  CHECK(!offered(r, "www/memo.html.gz"), "Eintrag mit kaputtem Hash wird nicht angeboten");
+  CHECK(!offered(r, "www/big.html.gz"), "Spieldatei ueber der Groessengrenze wird nicht angeboten");
+}
+
+static void t2dccGames() {
+  std::printf("2dcc Spieldateien nur mit dem Hash aus dem Manifest\n");
+  resetFakes(); serveFiles({{"www/chess.html.gz", 3, "chess-v3"}});
+  auto r = Updater::checkManifest("");
+  g_http[BASE + "/www/chess.html.gz"].second = "memo-v2!";  // other bytes, same length
+  CHECK(!Updater::installGameUpdates(r.available, nullptr) && !g_files.count("/www/chess.html.gz"),
+        "Inhalt mit anderem Hash wird nicht installiert");
+
+  resetFakes(); serveFiles({{"www/chess.html.gz", 3, "chess-v3"}});
+  r = Updater::checkManifest("");
+  g_http[BASE + "/www/chess.html.gz"].second = "chess-v3 und mehr";
+  CHECK(!Updater::installGameUpdates(r.available, nullptr) && !g_files.count("/www/chess.html.gz"),
+        "Inhalt mit anderer Groesse wird nicht installiert");
+
+  resetFakes(); serveFiles({{"www/chess.html.gz", 3, "chess-v3"}});
+  r = Updater::checkManifest("");
+  CHECK(Updater::installGameUpdates(r.available, nullptr) && g_fileData["/www/chess.html.gz"] == "chess-v3",
+        "Kontrolle: passender Inhalt wird installiert");
+}
+
+static void t2dccFirmware() {
+  std::printf("2dcc Firmware nur mit dem Hash aus dem Manifest\n");
+  resetFakes(); serveFiles({{"firmware.bin", 4218, "FIRMWARE-4218", true}});
+  auto r = Updater::checkManifest("");
+  const auto* fw = offered(r, "firmware.bin");
+  g_http[BASE + "/firmware.bin"].second = "FIRMWARE-EVIL";  // same length
+  CHECK(fw && !Updater::installFirmwareUpdate(*fw, nullptr) && !g_updateEnded,
+        "Firmware mit anderem Hash wird nicht uebernommen");
+
+  resetFakes(); serveFiles({{"firmware.bin", 4218, "FIRMWARE-4218", true}});
+  r = Updater::checkManifest("");
+  fw = offered(r, "firmware.bin");
+  CHECK(fw && Updater::installFirmwareUpdate(*fw, nullptr) && g_updateEnded,
+        "Kontrolle: passende Firmware wird uebernommen");
+}
+
+static void t2dccSettings() {
+  std::printf("2dcc settings.json nur mit gueltiger Signatur\n");
+  const int before = Config::DEADZONE;
+  resetFakes();
+  g_http[BASE + "/settings.json"] = {200, R"({"DEADZONE":222})"};
+  g_http[BASE + "/settings.json.sig"] = {200, "c2ln"};
+  g_sigOk = false;
+  CHECK(Updater::fetchRemoteSettings() < 0 && Config::DEADZONE == before,
+        "ungueltige Signatur: Einstellungen nicht angewandt");
+  g_sigOk = true;
+  CHECK(Updater::fetchRemoteSettings() == 1 && Config::DEADZONE == 222, "Kontrolle: signierte Einstellungen werden angewandt");
+  Config::DEADZONE = before;
+}
+
 int main() {
+  t2dccManifest();
+  t2dccEntries();
+  t2dccGames();
+  t2dccFirmware();
+  t2dccSettings();
   a1();
   a2BootLoop();
   a2Version();
