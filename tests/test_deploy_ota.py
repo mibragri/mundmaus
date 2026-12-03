@@ -31,6 +31,18 @@ def test_every_upload_sets_a_world_readable_mode():
         assert re.search(r'--chmod=(\S*,)?F644\b', line), line
 
 
+def test_every_upload_targets_a_directory():
+    # The publishing server's rsync resolves a destination that names a file through
+    # /proc/self/fd/N and then may not replace it ("could not make way for new regular file").
+    # A directory destination keeps the local name, so local and published names must match.
+    text = DEPLOY.read_text()
+    start = text.index('_upload() {')
+    body = text[start:text.index('\n}\n', start)]
+    rsync = next(line for line in body.splitlines() if line.strip().startswith('rsync'))
+    assert rsync.rstrip().endswith('/"'), rsync
+    assert 'basename' in body
+
+
 def test_settings_are_signed_and_uploaded_with_their_signature():
     text = DEPLOY.read_text()
     assert re.search(r'sign_ota\.py"?\s+"\$REMOTE_SETTINGS"', text), 'settings.json is not signed'

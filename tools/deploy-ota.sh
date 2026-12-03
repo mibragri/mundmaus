@@ -194,8 +194,19 @@ for name in m['files']:
 #
 # --mkpath creates missing directories on the server. The new server allows
 # rsync only, no ssh command, so `ssh host mkdir -p` is not available there.
+#
+# The destination is always a directory: the new server's rsync resolves a
+# destination that names a file through /proc/self/fd/N and then may not
+# replace it ("could not make way for new regular file"). A directory keeps the
+# local name, so every published name must equal its source's file name.
 _upload() {  # <source file> <path below the OTA directory>
-    rsync -avz --mkpath --chmod=D755,F644 -e "$RSYNC_SSH" "$1" "$REMOTE_OTA/$2"
+    if [[ "$(basename "$1")" != "$(basename "$2")" ]]; then
+        echo -e "${RED}ERROR: $1 would be published as $2; the names must match.${NC}"
+        exit 1
+    fi
+    local dest="$REMOTE_OTA"
+    [[ "$2" == */* ]] && dest="$REMOTE_OTA/${2%/*}"
+    rsync -avz --mkpath --chmod=D755,F644 -e "$RSYNC_SSH" "$1" "$dest/"
 }
 
 # Files first, manifest last. The manifest used to go up before the files it
