@@ -322,7 +322,10 @@ Signaturen (`<datei>.sig`). Das Portal zeigt verfuegbare Updates an — der User
    `firmware.bin` nicht das im Manifest verzeichnete Binary ist oder eine hochzuladende Datei
    nicht mehr zu ihrem `file_sha256` passt. Signiert jede Datei des Manifests, das Manifest
    selbst und `settings.json` mit `~/data/mundmaus/ota_signing_key.pem` (Rechte 600,
-   ausserhalb des Repos) und laedt die `.sig` mit hoch
+   ausserhalb des Repos) und laedt die `.sig` mit hoch. Nach bestandener Pruefung schreibt
+   `tools/ota_soll.py` die sha256 jeder veroeffentlichten Datei nach
+   `~/data/mundmaus/ota-soll.json`, als Soll fuer eine Pruefung von aussen; solange
+   `ota-soll.laeuft` daneben liegt, aendern sich die Dateien gerade (oder der Deploy brach ab)
 5. Das Geraet prueft beim naechsten Boot und danach alle 3 Stunden
 
 **Basic-Auth-Zugangsdaten** liegen je Variante woanders: Arduino als Build-Flag
