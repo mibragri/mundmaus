@@ -3,45 +3,65 @@
   "files": {
     "www/conn-guard.js.gz": {
       "version": 4,
-      "sha256": "01150e2a335b682071187a6eb1ac7aa168798ddcdb06d3a9b3899fd2c92c5ce9"
+      "sha256": "01150e2a335b682071187a6eb1ac7aa168798ddcdb06d3a9b3899fd2c92c5ce9",
+      "file_sha256": "1fb840ed8ff270d138232f34945676b3d1b7cf847a36f3525e351ddd5e64045c",
+      "file_size": 2867
     },
     "www/device-link.js.gz": {
       "version": 1,
-      "sha256": "d03b6fc38ae568af830b9190985d47c877fd70e5215d54c47c4f3a4c8c313756"
+      "sha256": "d03b6fc38ae568af830b9190985d47c877fd70e5215d54c47c4f3a4c8c313756",
+      "file_sha256": "161cfb9fd1d8d065a25cc91145fe59fd418058ec3be54e0929ce7d3d5d314d1f",
+      "file_size": 1461
     },
     "firmware.bin": {
-      "version": 4217,
+      "version": 4218,
       "firmware": true,
-      "sha256": "5cab1453c9adf59665eb834540587cde1b5f784a871a54d5766e46673fdd132f",
-      "size": 1349280
+      "sha256": "e3f78d10669dc0b64d651c2a7fa46bc046f5e00b7069c212abb49e383c47c1e3",
+      "size": 1350192,
+      "file_sha256": "e3f78d10669dc0b64d651c2a7fa46bc046f5e00b7069c212abb49e383c47c1e3",
+      "file_size": 1350192
     },
     "www/chess.html.gz": {
       "version": 32,
-      "sha256": "b2670c97e71ac67cb88bd8359bf2800226dee5202d57e9cc1b791894228005f8"
+      "sha256": "b2670c97e71ac67cb88bd8359bf2800226dee5202d57e9cc1b791894228005f8",
+      "file_sha256": "06ac60da77ebec283cd1614bebb31b25ad745c88a70418b90a3b2a01dd098992",
+      "file_size": 17274
     },
     "www/freecell.html.gz": {
       "version": 30,
-      "sha256": "83beeba482d068fb0375e19e89684562ed0d9387437c05d93c99c66d4ea3e8ff"
+      "sha256": "83beeba482d068fb0375e19e89684562ed0d9387437c05d93c99c66d4ea3e8ff",
+      "file_sha256": "7e0b8640c17bd157acef366f254dbbebe4d533493c514efd87fcb81acb6f3515",
+      "file_size": 14691
     },
     "www/memo.html.gz": {
       "version": 25,
-      "sha256": "56d9e6604b9908115c80228a0d5c18bd0558dd12e3e645cba3667ec6ab1321be"
+      "sha256": "56d9e6604b9908115c80228a0d5c18bd0558dd12e3e645cba3667ec6ab1321be",
+      "file_sha256": "aba6152995da8fec01b006980edefeaa16f850c4ea6013b961de328509601aef",
+      "file_size": 11488
     },
     "www/muehle.html.gz": {
       "version": 21,
-      "sha256": "62532c30bbb824b6838c2babb380ebd6dc41515518df8bd9a1c7c15cb97e50da"
+      "sha256": "62532c30bbb824b6838c2babb380ebd6dc41515518df8bd9a1c7c15cb97e50da",
+      "file_sha256": "b9dd29020cd149fe028d1a7e9822642d5c5a0e87ae1c5ee2960c93717fb6435f",
+      "file_size": 19428
     },
     "www/settings.html.gz": {
       "version": 18,
-      "sha256": "53e91e25ab2e381165e1886f0dd08de53669f0a329509e5195d169b39928e6cb"
+      "sha256": "53e91e25ab2e381165e1886f0dd08de53669f0a329509e5195d169b39928e6cb",
+      "file_sha256": "eb7cd425947195dfab6e4627af323bd90216218c181ec3e86eb797eacf663b56",
+      "file_size": 9551
     },
     "www/solitaire.html.gz": {
       "version": 42,
-      "sha256": "eb31188629daaefb5fba35a8f31b60a4d616f2be735d0723e6c7949c7096f464"
+      "sha256": "eb31188629daaefb5fba35a8f31b60a4d616f2be735d0723e6c7949c7096f464",
+      "file_sha256": "67cfa671d7f410d9b4307a1bd37aac5aa9171c72c5218e9dcc002288b2d6266c",
+      "file_size": 13972
     },
     "www/vier-gewinnt.html.gz": {
       "version": 29,
-      "sha256": "65ffbb04ddf2db7539e4bdb4fd34da14ebd7b5d53fcc0a6801200e90f4282d9d"
+      "sha256": "65ffbb04ddf2db7539e4bdb4fd34da14ebd7b5d53fcc0a6801200e90f4282d9d",
+      "file_sha256": "e80c52b23f780bd9746abf19b38c1989e7ab42dc3b35f73411fc2e204f2769ef",
+      "file_size": 14181
     }
   }
 }
