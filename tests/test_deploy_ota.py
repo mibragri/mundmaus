@@ -37,6 +37,25 @@ def test_settings_are_signed_and_uploaded_with_their_signature():
     assert any('"$REMOTE_SETTINGS.sig" settings.json.sig' in line for line in _upload_calls())
 
 
+def test_the_reference_record_is_written_only_after_the_verify_passed():
+    # A monitor compares the public files with this record. Written before the verify, a failed
+    # deploy would leave a record of files that never went live.
+    text = DEPLOY.read_text()
+    write = text.index('ota_soll.py" schreiben')
+    assert write > text.index('--- Verifying ---')
+    assert write > text.rindex('exit 1')
+
+
+def test_the_running_marker_spans_the_uploads():
+    # While it exists the monitor knows the public files are changing; it is removed only after
+    # the new record is written, so a failed deploy leaves it behind and the monitor reports that.
+    text = DEPLOY.read_text()
+    begin = text.index('> "$OTA_SOLL_MARKER"')
+    first_upload = text.index('_deploy_to\ndone')
+    end = text.index('rm -f "$OTA_SOLL_MARKER"')
+    assert begin < first_upload < text.index('ota_soll.py" schreiben') < end
+
+
 def test_settings_and_signature_go_up_before_the_manifest():
     calls = _upload_calls()
     names = [c.split()[-1] for c in calls]

@@ -242,6 +242,13 @@ for name in m['files']:
     _upload "$MANIFEST.sig" manifest.json.sig
 }
 
+# Reference for the outside monitor (tools/ota_soll.py). The marker says the
+# public files are changing; it goes only once the new reference is written, so
+# a deploy that fails half way leaves it behind and the monitor reports that.
+OTA_SOLL_FILE="${OTA_SOLL_FILE:-$HOME/data/mundmaus/ota-soll.json}"
+OTA_SOLL_MARKER="${OTA_SOLL_FILE%.json}.laeuft"
+date -Iseconds > "$OTA_SOLL_MARKER"
+
 for target in "${DEPLOY_TARGETS[@]}"; do
     REMOTE_OTA="${target%%|*}/ota"
     RSYNC_SSH="${target#*|}"
@@ -307,6 +314,10 @@ if [[ "$MISSING" -gt 0 ]]; then
     echo    "       Devices would record the new version against a failed download."
     exit 1
 fi
+
+echo -e "\n${YELLOW}--- Reference for the monitor ---${NC}"
+python3 "$SCRIPT_DIR/ota_soll.py" schreiben "$OTA_SOLL_FILE"
+rm -f "$OTA_SOLL_MARKER"
 
 echo -e "\n${GREEN}=== OTA Deploy complete ===${NC}"
 echo "  URL: $OTA_URL/manifest.json"
