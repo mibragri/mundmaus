@@ -4,6 +4,8 @@
 # e.g.  example-host:/srv/mundmaus|ssh
 # Lines starting with # are ignored. The OTA files go to <web root>/ota. While
 # the site moves between servers, list both, so every deploy reaches each.
+# Each server must publish through a staging area that answers FERTIG with
+# ERGEBNIS (vorraum.sh); a plain web root would serve FERTIG and never answer.
 DEPLOY_TARGETS_FILE="${DEPLOY_TARGETS_FILE:-$HOME/data/mundmaus/deploy-ziele.txt}"
 DEPLOY_TARGETS=()
 if [[ -f "$DEPLOY_TARGETS_FILE" ]]; then
