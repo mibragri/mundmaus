@@ -7,6 +7,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WEBSITE_DIR="$(dirname "$SCRIPT_DIR")/website"
 # Servers to publish to, kept outside the repo; see deploy_targets.sh.
 source "$SCRIPT_DIR/deploy_targets.sh"
+# The server publishes an upload only after FERTIG; see vorraum.sh.
+source "$SCRIPT_DIR/vorraum.sh"
 
 # Pre-flight: game completeness check
 if ! bash "$SCRIPT_DIR/check-games.sh"; then
@@ -54,7 +56,10 @@ if [[ "${1:-}" != "--yes" ]]; then
     fi
 fi
 
+# The server keeps its staging area as a whole: '/ota/' there stays as the last
+# OTA deploy left it and is published together with the site.
 for target in "${DEPLOY_TARGETS[@]}"; do
     rsync "${RSYNC_ARGS[@]}" -e "${target#*|}" "$WEBSITE_DIR/" "${target%%|*}/"
+    vorraum_fertig "${target%%|*}" "${target#*|}" website || exit 1
 done
 echo "Done. Check: https://mundmaus.de"

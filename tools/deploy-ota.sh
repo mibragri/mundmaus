@@ -6,6 +6,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 # Servers to publish to, kept outside the repo; see deploy_targets.sh.
 source "$SCRIPT_DIR/deploy_targets.sh"
+# The server publishes an upload only after FERTIG; see vorraum.sh.
+source "$SCRIPT_DIR/vorraum.sh"
 # Remote device settings, fetched by the firmware from $OTA_URL/settings.json.
 REMOTE_SETTINGS="$PROJECT_DIR/ota/settings.json"
 # Must stay in step with Config::OTA_BASE_URL in firmware/arduino/include/config.h
@@ -188,70 +190,57 @@ for name in m['files']:
 ")
 
 # --- Deploy ---
+# The OTA tree is assembled locally and goes up in ONE rsync run. The server
+# stages it and publishes the whole site in one step once FERTIG is placed
+# (vorraum.sh), so a device never sees a new manifest next to the previous
+# deploy's files. (When single files went up one by one, a stale download in
+# that window was recorded as the new version and pinned onto the device.)
+# The server refuses the tree if a file lacks a valid .sig or does not match
+# its manifest entry.
+#
 # Every upload sets the server mode itself (--chmod=F644). rsync -a copies the
 # local mode, so a firmware.bin kept at 600 went up as 600 and Caddy answered
 # 403 while the new manifest was already live (2026-11-01).
 #
-# --mkpath creates missing directories on the server. The new server allows
-# rsync only, no ssh command, so `ssh host mkdir -p` is not available there.
-#
-# The destination is always a directory: the new server's rsync resolves a
-# destination that names a file through /proc/self/fd/N and then may not
-# replace it ("could not make way for new regular file"). A directory keeps the
-# local name, so every published name must equal its source's file name.
-_upload() {  # <source file> <path below the OTA directory>
-    if [[ "$(basename "$1")" != "$(basename "$2")" ]]; then
-        echo -e "${RED}ERROR: $1 would be published as $2; the names must match.${NC}"
+# --mkpath creates missing directories on the server. The server allows rsync
+# only, no ssh command, so `ssh host mkdir -p` is not available there.
+STAGE="$(mktemp -d)"
+trap 'rm -rf "$STAGE"' EXIT
+
+_stage() {  # <source file> <path below the OTA directory>
+    if [[ ! -f "$1" ]]; then
+        echo -e "${RED}ERROR: $1 missing — run tools/check-games.sh${NC}"
         exit 1
     fi
-    local dest="$REMOTE_OTA"
-    [[ "$2" == */* ]] && dest="$REMOTE_OTA/${2%/*}"
-    rsync -avz --mkpath --chmod=D755,F644 -e "$RSYNC_SSH" "$1" "$dest/"
+    mkdir -p "$STAGE/ota/$(dirname "$2")"
+    # -p keeps the mtime, so rsync skips what the server already has.
+    cp -p "$1" "$STAGE/ota/$2"
 }
 
-# Files first, manifest last. The manifest used to go up before the files it
-# points at, leaving a window as long as a 1.3 MB firmware upload in which a
-# device polling for updates saw the new version numbers but downloaded the
-# PREVIOUS deploy's content — HTTP 200 with stale bytes, not a 404. updater.cpp
-# only withholds the version bump on a failed transfer, so a successful download
-# of stale content is recorded as the new version and that content is then
-# pinned forever. Publishing the manifest last makes the window harmless: the
-# device simply sees the old manifest and tries again later.
-_deploy_to() {
-    echo -e "\n${YELLOW}--- Deploying to $REMOTE_OTA ---${NC}"
-    local fname src
-    while read -r fname; do
-        if [[ "$fname" == www/* ]]; then
-            # Ship the TRACKED, freshness-checked archive (firmware/arduino/data/www/),
-            # not the gitignored games/*.gz build intermediate. check-games.sh verifies
-            # exactly this copy against the source, so what is gated is what is shipped;
-            # uploadfs bundles the same file. Previously deploy uploaded games/*.gz,
-            # which nothing gated — a stale one would be pinned onto the device forever.
-            src="$PROJECT_DIR/firmware/arduino/data/www/$(basename "$fname")"
-        else
-            src="$PROJECT_DIR/$fname"
-        fi
-        if [[ ! -f "$src" ]]; then
-            echo -e "${RED}ERROR: $src missing — run tools/check-games.sh${NC}"
-            exit 1
-        fi
-        _upload "$src" "$fname"
-        _upload "$src.sig" "$fname.sig"
-    done < <(MANIFEST="$MANIFEST" python3 -c "
+while read -r fname; do
+    if [[ "$fname" == www/* ]]; then
+        # Ship the TRACKED, freshness-checked archive (firmware/arduino/data/www/),
+        # not the gitignored games/*.gz build intermediate. check-games.sh verifies
+        # exactly this copy against the source, so what is gated is what is shipped;
+        # uploadfs bundles the same file. Previously deploy uploaded games/*.gz,
+        # which nothing gated — a stale one would be pinned onto the device forever.
+        src="$PROJECT_DIR/firmware/arduino/data/www/$(basename "$fname")"
+    else
+        src="$PROJECT_DIR/$fname"
+    fi
+    _stage "$src" "$fname"
+    _stage "$src.sig" "$fname.sig"
+done < <(MANIFEST="$MANIFEST" python3 -c "
 import json, os
 m = json.load(open(os.environ['MANIFEST']))
 for name in m['files']:
     print(name)
 ")
-
-    # Not in the manifest: devices fetch it by its fixed name.
-    _upload "$REMOTE_SETTINGS.sig" settings.json.sig
-    _upload "$REMOTE_SETTINGS" settings.json
-
-    # Manifest last — it is what makes the new versions visible to devices.
-    _upload "$MANIFEST" manifest.json
-    _upload "$MANIFEST.sig" manifest.json.sig
-}
+# Not in the manifest: devices fetch it by its fixed name.
+_stage "$REMOTE_SETTINGS" settings.json
+_stage "$REMOTE_SETTINGS.sig" settings.json.sig
+_stage "$MANIFEST" manifest.json
+_stage "$MANIFEST.sig" manifest.json.sig
 
 # Reference for the outside monitor (tools/ota_soll.py). The marker says the
 # public files are changing; it goes only once the new reference is written, so
@@ -261,9 +250,9 @@ OTA_SOLL_MARKER="${OTA_SOLL_FILE%.json}.laeuft"
 date -Iseconds > "$OTA_SOLL_MARKER"
 
 for target in "${DEPLOY_TARGETS[@]}"; do
-    REMOTE_OTA="${target%%|*}/ota"
-    RSYNC_SSH="${target#*|}"
-    _deploy_to
+    echo -e "\n${YELLOW}--- Deploying to ${target%%|*}/ota ---${NC}"
+    rsync -avz --mkpath --chmod=D755,F644 -e "${target#*|}" "$STAGE/ota/" "${target%%|*}/ota/"
+    vorraum_fertig "${target%%|*}" "${target#*|}" ota || exit 1
 done
 
 # --- Verify ---
@@ -277,7 +266,7 @@ done
 echo -e "\n${YELLOW}--- Verifying ---${NC}"
 
 REMOTE_MANIFEST="$(mktemp)"
-trap 'rm -f "$REMOTE_MANIFEST"' EXIT
+trap 'rm -rf "$STAGE" "$REMOTE_MANIFEST"' EXIT
 
 if ! curl -sf "$OTA_URL/manifest.json" -o "$REMOTE_MANIFEST"; then
     echo -e "${RED}ERROR: cannot fetch $OTA_URL/manifest.json after deploying.${NC}"

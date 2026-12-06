@@ -322,7 +322,11 @@ Signaturen (`<datei>.sig`). Das Portal zeigt verfuegbare Updates an — der User
    `firmware.bin` nicht das im Manifest verzeichnete Binary ist oder eine hochzuladende Datei
    nicht mehr zu ihrem `file_sha256` passt. Signiert jede Datei des Manifests, das Manifest
    selbst und `settings.json` mit `~/data/mundmaus/ota_signing_key.pem` (Rechte 600,
-   ausserhalb des Repos) und laedt die `.sig` mit hoch. Nach bestandener Pruefung schreibt
+   ausserhalb des Repos) und laedt den ganzen `ota/`-Baum samt `.sig` in einem Lauf hoch.
+   Der Server nimmt ihn in einen Vorraum, prueft ihn (gueltige `.sig` je Datei, Groesse und
+   sha256 je Manifest-Eintrag) und veroeffentlicht die ganze Site in einem Zug, sobald der
+   Deploy die Datei `FERTIG` ablegt; sein Bescheid steht in `ERGEBNIS` (`tools/vorraum.sh`,
+   ebenso fuer `tools/deploy-website.sh`). Nach bestandener Pruefung schreibt
    `tools/ota_soll.py` die sha256 jeder veroeffentlichten Datei nach
    `~/data/mundmaus/ota-soll.json`, als Soll fuer eine Pruefung von aussen; solange
    `ota-soll.laeuft` daneben liegt, aendern sich die Dateien gerade (oder der Deploy brach ab)
