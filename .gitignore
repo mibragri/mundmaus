@@ -57,6 +57,7 @@ CLAUDE.md
 TASKS.md
 TASKS-archiv-*.md
 aufgaben/
+docs/codepruefung-beitrag.md
 project.toml
 pyproject.toml
 uv.lock
