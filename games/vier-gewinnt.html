@@ -1277,7 +1277,6 @@ function completeCharge() {
 function chargeLoop(ts) {
   if (!charge.active || ui.aiThinking) { cancelCharge(); return; }
   const elapsed = ts - charge.startTime;
-  if (elapsed > 5000) { cancelCharge(); return; }
   const ei = Math.max(charge.intensity, 0.3);
   const duration = navCooldown / ei;
   charge.progress = Math.min(1.0, elapsed / duration);
