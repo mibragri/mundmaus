@@ -44,13 +44,21 @@
       IP-Adresse, Zeitpunkt, aufgerufene Adresse, Antwortstatus, übertragene
       Datenmenge sowie die Angaben, die der Browser mitsendet (Browserkennung,
       zuvor besuchte Seite, Spracheinstellung). Ruft ein MundMaus-Gerät Updates
-      ab, enthält die Kennung die Firmware-Version und eine Gerätenummer. Die
+      ab, enthält die Kennung die Firmware-Version und eine Gerätenummer.
+      Außerdem hängt das Gerät an die aufgerufene Adresse Messwerte seiner
+      Sensoren an: Rohwerte und Mittelstellung des Joysticks sowie Pegel,
+      Ruhewert, letzten Rohwert und die Zahl der Nachführungen des
+      Drucksensors. Sie zeigen den Zustand im Moment des Abrufs, also auch, ob
+      der Joystick gerade bewegt oder gepustet wird. Sie dienen nur dazu,
+      Sensorfehler aus der Ferne zu erkennen. Welche Spiele gespielt werden
+      und welche Eingaben gemacht werden, überträgt das Gerät nicht. Die
       IP-Adresse ist ein personenbezogenes Datum.
     </p>
     <p style="margin-top: var(--space-md);">
       Rechtsgrundlage ist das berechtigte Interesse am sicheren und
-      störungsfreien Betrieb der Website (Art. 6 Abs. 1 lit. f DSGVO). Die
-      Logdaten werden ausschließlich zu diesem Zweck verwendet und nicht an
+      störungsfreien Betrieb der Website und, für die Sensorwerte der Geräte,
+      am Erkennen von Gerätestörungen (Art. 6 Abs. 1 lit. f DSGVO). Die
+      Logdaten werden ausschließlich zu diesen Zwecken verwendet und nicht an
       Dritte weitergegeben. IP-Adressen, die gehäuft typische Angriffsziele
       abfragen, sperrt der Server automatisch für 12 Stunden, bei Wiederholung
       für 7 Tage. Die Logdaten werden spätestens nach 14 Tagen gelöscht;
