@@ -6,6 +6,7 @@
 #include <HTTPClient.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
+#include <deque>
 #include <map>
 #include <set>
 #include <string>
@@ -25,8 +26,31 @@ bool g_sigOk = false;
 FakeSerial Serial; FakeESP ESP; FakeFS LittleFS; UpdateClass Update;
 
 static unsigned long g_ms = 0;
+static unsigned long g_us = 0;
 unsigned long millis() { return g_ms; }
 void delay(unsigned long ms) { g_ms += ms; }
+void delayMicroseconds(unsigned long us) {
+  g_us += us;
+  g_ms += g_us / 1000;
+  g_us %= 1000;
+}
+
+// HX710B holds DATA low until the first clock, then shifts MSB first.
+static std::deque<uint32_t> hxSamples;
+static int hxPulse = 0;
+void queueHxSample(int32_t sample) { hxSamples.push_back(sample & 0xFFFFFFu); }
+void digitalWrite(int pin, int level) {
+  if (pin != HX_CLK || level != HIGH || hxSamples.empty()) return;
+  if (++hxPulse == 25) {
+    hxSamples.pop_front();
+    hxPulse = 0;
+  }
+}
+int digitalRead(int pin) {
+  if (pin != HX_DATA || hxSamples.empty()) return HIGH;
+  if (hxPulse == 0) return LOW;
+  return (hxSamples.front() >> (24 - hxPulse)) & 1;
+}
 
 esp_partition_t g_ota0{0x10, "app0"}, g_ota1{0x11, "app1"};
 const esp_partition_t* g_running = &g_ota1;
@@ -118,6 +142,9 @@ bool otaHashFinish(uint8_t out[32]) { g_hash.finish(out); return true; }
 bool otaSignatureOk(const uint8_t*, size_t, const char*) { return g_sigOk; }
 
 void resetFakes() {
+  g_ms = g_us = 0;
+  hxSamples.clear();
+  hxPulse = 0;
   g_nvs.clear(); g_nvsWritesFail = false; g_files.clear(); g_fileData.clear(); g_updateEnded = false; g_http.clear();
   g_httpFailNext = 0; g_httpCertFails = false; g_httpGetMs = 0; g_httpGets = 0; g_httpOpen = 0; g_httpMaxOpen = 0;
   g_sigOk = false;

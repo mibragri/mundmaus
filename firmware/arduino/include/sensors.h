@@ -86,11 +86,14 @@ public:
 
     /// True while the reading sits beyond the tracking window but has not yet
     /// been held long enough to count as drift.
-    bool offBaseline() const { return _offBaselineSince != 0; }
+    bool offBaseline() const { return baseline != 0 && _offBaselineSince != 0; }
 
     /// No usable sample: the sensor has never reported, or has stopped.
     /// lastRaw() reads 0 in this state, which is what the health snapshot shows.
     bool stale() const { return _lastRaw == 0; }
+
+    /// A working sensor needs both a baseline and a recent reading.
+    bool ready() const { return baseline != 0 && !stale(); }
 
     int32_t baseline;
 
@@ -100,12 +103,14 @@ private:
     unsigned long _lastPuffTime;
     int32_t _previousRaw;
     int32_t _lastRaw;
-    unsigned long _offBaselineSince;  // 0 = reading is within the tracking window
+    unsigned long _offBaselineSince;  // start of initial calibration or sustained drift, 0 if idle
     uint32_t _rebaseCount;
     unsigned long _lastRawMs;         // when _lastRaw was last refreshed
 
-    /// Read if data ready (non-blocking). Returns 0 if not ready.
-    int32_t _readRawNonblocking();
+    void _adoptBaseline(int32_t raw);
+
+    /// Clock out one sample after DATA goes LOW.
+    int32_t _readRaw();
 
     /// Wait up to ~10ms for data ready, then read (for calibration).
     int32_t _readRawBlocking();

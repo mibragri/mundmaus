@@ -127,14 +127,14 @@ extern const Range RANGES[NUM_CONFIGURABLE];
 // FUNCTIONS
 // ============================================================
 
-/// Load saved settings from NVS into globals
+/// Load local NVS overrides over the latest remote values and defaults.
 void load();
 
-/// Save non-default values to NVS. false if NVS could not be opened or a write
+/// Save local differences from remote/default values. false if NVS could not be opened or a write
 /// failed: the carer's tuning would then be lost at the next reboot.
 bool save();
 
-/// Clear NVS and restore all defaults
+/// Clear local settings and restore remote values where known, otherwise defaults.
 void reset();
 
 /// Update a single key at runtime (range-clamped)
@@ -147,10 +147,10 @@ void getAll(JsonDocument& doc);
 /// Populate JsonDocument with compile-time defaults
 void getDefaults(JsonDocument& doc);
 
-/// Populate JsonDocument with only NVS-persisted (non-default) values
+/// Populate JsonDocument with only NVS-persisted local values
 void getSaved(JsonDocument& doc);
 
-/// Apply remote settings: only keys NOT locally saved in NVS are updated.
+/// Remember remote settings in RAM. Only keys without an NVS override go live.
 /// Returns number of keys applied.
 int applyRemote(const JsonDocument& remote);
 

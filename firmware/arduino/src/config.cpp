@@ -96,6 +96,35 @@ static int _defaultVal(int idx) {
     }
 }
 
+// Keep the last delivery for each key, even while a local override hides it.
+// Only local overrides go to NVS.
+struct RemoteSetting {
+    int value;
+    bool known;
+};
+static RemoteSetting _remote[NUM_CONFIGURABLE] = {};
+static constexpr int DEADZONE_IDX = 0;
+static constexpr int NAV_THRESHOLD_IDX = 1;
+
+static int _clamp(int idx, int value) {
+    return constrain(value, RANGES[idx].min, RANGES[idx].max);
+}
+
+static int _validatedThreshold(int threshold, int deadzone) {
+    return threshold <= deadzone + 50 ? deadzone + 100 : threshold;
+}
+
+static int _referenceVal(int idx) {
+    if (!_remote[idx].known) return _defaultVal(idx);
+    const int value = _remote[idx].value;
+    // Validate the remote pair independently of any local preview.
+    if (idx == NAV_THRESHOLD_IDX) {
+        const auto& deadzone = _remote[DEADZONE_IDX];
+        return _validatedThreshold(value, deadzone.known ? deadzone.value : DEFAULT_DEADZONE);
+    }
+    return value;
+}
+
 /// Find index of key, or -1 if not found
 static int _findKey(const char* key) {
     for (int i = 0; i < NUM_CONFIGURABLE; i++) {
@@ -119,8 +148,8 @@ void load() {
             // (e.g. a PUFF_RAW_THRESHOLD of 0 from an older firmware schema)
             // could leave the device in a broken state that the patient
             // cannot recover from without keyboard access.
-            int val = prefs.getInt(NVS_KEYS[i], _defaultVal(i));
-            *ptr = constrain(val, RANGES[i].min, RANGES[i].max);
+            int val = prefs.getInt(NVS_KEYS[i], _referenceVal(i));
+            *ptr = _clamp(i, val);
         }
     }
 
@@ -136,18 +165,19 @@ bool save() {
 
     bool ok = true;
     for (int i = 0; i < NUM_CONFIGURABLE; i++) {
-        volatile int* ptr = _globalPtr(i);
+        const volatile int* ptr = _globalPtr(i);
         if (!ptr) continue;
 
-        if (*ptr != _defaultVal(i)) {
-            if (prefs.putInt(NVS_KEYS[i], *ptr) == 0) {
+        const int value = *ptr;
+        if (value != _referenceVal(i)) {
+            if (prefs.putInt(NVS_KEYS[i], value) == 0) {
                 Serial.printf("  FEHLER: NVS-Schreiben fuer %s fehlgeschlagen\n",
                               CONFIGURABLE_KEYS[i]);
                 ok = false;
             }
-        } else {
-            // Remove key if value equals default (keep NVS clean)
-            prefs.remove(NVS_KEYS[i]);
+        } else if (prefs.isKey(NVS_KEYS[i]) && !prefs.remove(NVS_KEYS[i])) {
+            Serial.printf("  FEHLER: NVS-Loeschen fuer %s fehlgeschlagen\n", CONFIGURABLE_KEYS[i]);
+            ok = false;
         }
     }
 
@@ -156,10 +186,10 @@ bool save() {
 }
 
 void reset() {
-    // Restore defaults in RAM
+    // Discard local changes, retaining the remote values for this boot.
     for (int i = 0; i < NUM_CONFIGURABLE; i++) {
         volatile int* ptr = _globalPtr(i);
-        if (ptr) *ptr = _defaultVal(i);
+        if (ptr) *ptr = _referenceVal(i);
     }
 
     // Clear NVS namespace
@@ -176,14 +206,8 @@ bool update(const char* key, int value) {
     volatile int* ptr = _globalPtr(idx);
     if (!ptr) return false;
 
-    // Clamp to valid range
-    int clamped = constrain(value, RANGES[idx].min, RANGES[idx].max);
-    *ptr = clamped;
-
-    // Cross-validate: NAV_THRESHOLD must exceed DEADZONE by at least 50
-    if (NAV_THRESHOLD <= DEADZONE + 50) {
-        NAV_THRESHOLD = DEADZONE + 100;
-    }
+    *ptr = _clamp(idx, value);
+    NAV_THRESHOLD = _validatedThreshold(NAV_THRESHOLD, DEADZONE);
 
     return true;
 }
@@ -220,21 +244,37 @@ int applyRemote(const JsonDocument& remote) {
     Preferences prefs;
     prefs.begin("settings", true);  // read-only
 
+    // A partial delivery can change the minimum threshold in either direction.
+    const bool followsReference = NAV_THRESHOLD == _referenceVal(NAV_THRESHOLD_IDX);
     int applied = 0;
     for (JsonPairConst kv : remote.as<JsonObjectConst>()) {
         const char* key = kv.key().c_str();
         int idx = _findKey(key);
         if (idx < 0) continue;
 
+        const int value = _clamp(idx, kv.value().as<int>());
+        _remote[idx] = {value, true};
+
         // Skip if locally customized. Must look up the STORAGE key, not the
         // public one — they differ for the two shortened keys.
         if (prefs.isKey(NVS_KEYS[idx])) continue;
 
-        int value = kv.value().as<int>();
-        if (update(key, value)) {
-            applied++;
-            Serial.printf("  Remote setting: %s=%d\n", key, value);
+        *_globalPtr(idx) = value;
+        applied++;
+        Serial.printf("  Remote setting: %s=%d\n", key, value);
+    }
+
+    // Validate once after both keys have arrived. A locally saved threshold
+    // is the base again (it may have been raised in RAM by an earlier, wider
+    // remote DEADZONE); the stored value itself is never touched here.
+    if (applied) {
+        int threshold = NAV_THRESHOLD;
+        if (prefs.isKey(NVS_KEYS[NAV_THRESHOLD_IDX])) {
+            threshold = _clamp(NAV_THRESHOLD_IDX, prefs.getInt(NVS_KEYS[NAV_THRESHOLD_IDX], NAV_THRESHOLD));
+        } else if (followsReference) {
+            threshold = _referenceVal(NAV_THRESHOLD_IDX);
         }
+        NAV_THRESHOLD = _validatedThreshold(threshold, DEADZONE);
     }
 
     prefs.end();

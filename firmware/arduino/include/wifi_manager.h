@@ -35,8 +35,11 @@ public:
     /// Start AP mode. Returns AP IP address.
     String startAP();
 
-    /// Scan for visible networks. Returns deduplicated list sorted by RSSI.
+    /// Scan for visible networks. Returns UTF-8 display names sorted by RSSI, deduplicated.
     std::vector<String> scanNetworks();
+
+    /// UTF-8 snapshot of the saved SSID for JSON responses only.
+    String displaySsid();
 
     /// Get current RSSI and quality label. Returns (dBm, label).
     std::pair<int, String> getRSSI();

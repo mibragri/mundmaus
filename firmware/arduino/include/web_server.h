@@ -34,7 +34,7 @@ struct SensorEvent {
                 DEBUG_JOYSTICK } type;
     char data[64];   // see format contract above
     float value;     // for puff_level
-    int intVal;      // for progress current/total, calibrate centerX
+    int intVal;      // progress current, calibrate centerX, update_complete needsReboot
     int intVal2;     // for progress total, calibrate centerY
     int intVal3;     // for calibrate_done: baseline
 };
@@ -103,7 +103,7 @@ public:
     volatile bool debugJoystick = false;
     volatile uint32_t debugJoystickClientId = 0;
 
-    /// Hardware status (set by main before start)
+    /// Hardware status (puff is sampled when serving the portal)
     struct HwStatus {
         bool joystick = false;
         bool puff     = false;

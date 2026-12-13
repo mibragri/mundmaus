@@ -4,6 +4,7 @@
 #include "portal.h"
 #include "config.h"
 #include "sensors.h"
+#include "utf8_sanitize.h"
 #include "updater.h"
 #include "wifi_log.h"
 #include <LittleFS.h>
@@ -116,6 +117,7 @@ void MundMausServer::_cleanupOrphans() {
 void MundMausServer::_setupHttpRoutes() {
     // --- GET / --- Portal HTML
     _httpServer.on("/", HTTP_GET, [this](AsyncWebServerRequest* req) {
+        hwStatus.puff = _puffSensor && _puffSensor->ready();
         PortalHwStatus hw;
         hw.joystick = hwStatus.joystick;
         hw.puff     = hwStatus.puff;
@@ -142,7 +144,7 @@ void MundMausServer::_setupHttpRoutes() {
     // when nobody is in front of the device.
     _httpServer.on("/api/sensor", HTTP_GET, [this](AsyncWebServerRequest* req) {
         JsonDocument doc;
-        if (_puffSensor) {
+        if (_puffSensor && _puffSensor->ready()) {
             int32_t raw      = _puffSensor->lastRaw();
             int32_t baseline = _puffSensor->baseline;
             int32_t delta    = raw - baseline;
@@ -371,10 +373,11 @@ void MundMausServer::_setupHttpRoutes() {
                 }
 
                 // Notify WS clients
+                const String displaySsid = sanitizeUtf8(ssid);
                 JsonDocument wsMsg;
                 wsMsg["type"]    = "wifi_status";
                 wsMsg["status"]  = "saved";
-                wsMsg["ssid"]    = ssid;
+                wsMsg["ssid"]    = displaySsid;
                 wsMsg["message"] = "Gespeichert. Neustart...";
                 String wsBuf;
                 serializeJson(wsMsg, wsBuf);
@@ -383,8 +386,8 @@ void MundMausServer::_setupHttpRoutes() {
                 // Send HTTP response
                 JsonDocument doc;
                 doc["ok"]      = true;
-                doc["ssid"]    = ssid;
-                String msg = String("'") + ssid + "' gespeichert. Neustart...";
+                doc["ssid"]    = displaySsid;
+                String msg = String("'") + displaySsid + "' gespeichert. Neustart...";
                 doc["message"] = msg;
                 _sendJson200(req, doc);
 
@@ -734,7 +737,8 @@ void MundMausServer::_onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* cl
         JsonDocument wsDoc;
         wsDoc["type"]   = "wifi_status";
         wsDoc["status"] = (_wifi.mode == "station") ? "connected" : "ap";
-        wsDoc["ssid"]   = _wifi.ssid.length() > 0 ? _wifi.ssid : String(Config::AP_SSID);
+        const String ssid = _wifi.displaySsid();
+        wsDoc["ssid"]   = ssid.length() > 0 ? ssid : sanitizeUtf8(Config::AP_SSID);
         wsDoc["ip"]     = _wifi.ip;
         wsDoc["mode"]   = _wifi.mode;
         String buf;
@@ -800,7 +804,7 @@ void MundMausServer::_handleWsMessage(AsyncWebSocketClient* client, JsonDocument
         JsonDocument resp;
         resp["type"]    = "wifi_status";
         resp["status"]  = "saved";
-        resp["ssid"]    = ssid;
+        resp["ssid"]    = sanitizeUtf8(ssid);
         resp["message"] = "Gespeichert. Neustart...";
         String buf;
         serializeJson(resp, buf);
@@ -1017,6 +1021,7 @@ void MundMausServer::processSensorQueue() {
         case SensorEvent::UPDATE_COMPLETE:
             doc["type"]    = "update_complete";
             doc["message"] = ev.data;
+            doc["reboot"]  = ev.intVal != 0;
             break;
         case SensorEvent::UPDATE_ERROR:
             // One field, not the same string in two. "file" suggested the
@@ -1120,7 +1125,7 @@ void MundMausServer::checkPreviewTimeout() {
     if (!_previewActive) return;
     if (millis() - _lastPreviewMs < 60000) return;
     _previewActive = false;
-    Config::load();  // reloads the saved values from NVS into the live globals
+    Config::load();  // restore local overrides over the latest remote settings
     Serial.println("  Preview abgelaufen — auf gespeicherte Werte zurueckgesetzt");
     WifiLog::log("event=preview_auto_revert");
 }
@@ -1384,6 +1389,7 @@ void MundMausServer::_updateTaskWrapper(void* param) {
         SensorEvent ev;
         if (ok) {
             ev.type = SensorEvent::UPDATE_COMPLETE;
+            ev.intVal = needsReboot;
             snprintf(ev.data, sizeof(ev.data), "%s",
                      needsReboot ? "Update OK — Neustart..." : "Update abgeschlossen");
         } else {
