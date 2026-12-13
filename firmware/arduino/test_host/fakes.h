@@ -24,6 +24,10 @@ extern const esp_partition_t* g_bootSet;
 extern esp_reset_reason_t g_resetReason;
 void resetFakes();
 
+constexpr int HX_DATA = 4;
+constexpr int HX_CLK = 5;
+void queueHxSample(int32_t sample);
+
 inline int& failures() { static int n = 0; return n; }
 #define CHECK(cond, what)                                                       \
   do {                                                                          \

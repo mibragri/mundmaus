@@ -167,6 +167,13 @@ HX710B 24-bit ADC Bit-Bang-Reader fuer MPS20N0040D-S.
 - `detect_puff()` → True bei Threshold + Cooldown
 - `get_level()` → aktueller Pegel fuer UI-Anzeige
 
+Bei der Arduino-Firmware ist der Sensor bereit, sobald er kalibriert ist und
+aktuelle Messwerte liefert. Fehlen beim Start Messwerte, uebernimmt er nach
+15 Sekunden fortlaufender Messungen den Ruhedruck. Nach mehr als 2 Sekunden
+ohne Messwert gilt er als ausgefallen. Solange er nicht bereit ist, bleibt der
+Pegel bei null, die Telemetrie meldet `p=na` und das Portal zeigt beim Aufruf
+einen Hinweis zur Kontrolle von Schlauch und Kabel.
+
 **Limitierung:** Nur Pusten (Ueberdruck), kein Saugen. Fuer Sip-and-Puff
 waere ein Differenzdrucksensor (MPXV7002DP) noetig.
 
@@ -248,8 +255,12 @@ Alle Nachrichten sind JSON.
 {"type": "config_values","deadzone": 150, "nav_threshold": 450, ...}
 {"type": "config_saved", "ok": true}
 {"type": "update_progress", "current": 2, "total": 5, "file": "chess.html.gz"}
-{"type": "update_complete", "message": "..."}
+{"type": "update_complete", "message": "...", "reboot": true}
 ```
+
+Bei `reboot: true` startet die Arduino-Firmware das Geraet selbst neu und das
+Portal wartet auf die Verbindung. Bei `false` oder fehlendem Feld laedt das
+Portal nach etwa 1,5 Sekunden die Seite neu.
 
 ### Browser → ESP32
 

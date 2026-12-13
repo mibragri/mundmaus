@@ -1,6 +1,7 @@
 // wifi_manager.cpp -- WiFi station/AP management with NVS credential persistence
 
 #include "wifi_manager.h"
+#include "utf8_sanitize.h"
 #include "config.h"
 #include "wifi_log.h"
 #include <WiFi.h>
@@ -621,7 +622,7 @@ std::vector<String> WiFiManager::scanNetworks() {
     std::vector<Entry> entries;
 
     for (int i = 0; i < n; i++) {
-        String name = WiFi.SSID(i);
+        String name = sanitizeUtf8(WiFi.SSID(i));
         name.trim();
         if (name.length() == 0) continue;
         entries.push_back({WiFi.RSSI(i), name});
@@ -670,21 +671,22 @@ std::pair<int, String> WiFiManager::getRSSI() {
 // STATUS
 // ============================================================
 
-void WiFiManager::getStatus(JsonDocument& doc) {
+String WiFiManager::displaySsid() {
     _ensureMutex();
-    auto [rssi, rssiLabel] = getRSSI();
-
-    // Bug 4: snapshot ssid under the mutex. JsonDocument copies the value
-    // immediately, so we can release the lock before assigning.
     String ssidSnapshot;
     xSemaphoreTake(_credMutex, portMAX_DELAY);
     ssidSnapshot = ssid;
     xSemaphoreGive(_credMutex);
+    return sanitizeUtf8(ssidSnapshot);
+}
+
+void WiFiManager::getStatus(JsonDocument& doc) {
+    auto [rssi, rssiLabel] = getRSSI();
 
     doc["mode"]       = mode.length() > 0 ? mode : "disconnected";
-    doc["ssid"]       = ssidSnapshot;
+    doc["ssid"]       = displaySsid();
     doc["ip"]         = ip;
-    doc["ap_ssid"]    = Config::AP_SSID;
+    doc["ap_ssid"]    = sanitizeUtf8(Config::AP_SSID);
     doc["connected"]  = (mode == "station" && WiFi.isConnected());
     doc["rssi"]       = rssi;
     doc["rssi_label"] = rssiLabel;

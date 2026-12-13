@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Host tests for the firmware: compiles the REAL src/updater.cpp and src/config.cpp with g++
+# Host tests for the firmware: compiles the real firmware sources with g++
 # against small stubs (NVS, LittleFS, HTTP, OTA, FreeRTOS) and runs them on this machine.
 # No device. String handling uses the Arduino core's own WString.cpp, so String behaves as on
 # the ESP32. Needs one prior `pio run -e esp32` in firmware/arduino (ArduinoJson in .pio/libdeps).
@@ -33,15 +33,16 @@ CXXFLAGS=(-std=gnu++17 -O0 -g -Wall -Wno-unused-parameter -pthread
 cp "$CORE/WString.cpp" "$CORE/stdlib_noniso.c" "$OUT/"
 gcc -c -I"$HERE/stubs" -I"$CORE" -o "$OUT/stdlib_noniso.o" "$OUT/stdlib_noniso.c"
 g++ "${CXXFLAGS[@]}" -w -c -o "$OUT/WString.o" "$OUT/WString.cpp"  # core source: its warnings are not ours
-for src in "$HERE/fakes.cpp" "$FW/src/updater.cpp" "$FW/src/config.cpp"; do
+for src in "$HERE/fakes.cpp" "$FW/src/"{updater,config,sensors,utf8_sanitize}.cpp; do
     g++ "${CXXFLAGS[@]}" -c -o "$OUT/$(basename "${src%.*}").o" "$src"
 done
 COMMON=("$OUT/fakes.o" "$OUT/WString.o" "$OUT/stdlib_noniso.o")
 
 # test name -> firmware objects it links against
-declare -A UNDER_TEST=([test_updater]="updater.o config.o" [test_config]="config.o")
+declare -A UNDER_TEST=([test_updater]="updater.o config.o" [test_config]="config.o"
+                      [test_puff]="sensors.o config.o" [test_utf8]="utf8_sanitize.o")
 rc=0
-for t in test_updater test_config; do
+for t in test_updater test_config test_puff test_utf8; do
     echo "=== $t"
     objs=()
     for o in ${UNDER_TEST[$t]}; do objs+=("$OUT/$o"); done

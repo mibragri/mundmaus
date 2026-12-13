@@ -299,12 +299,7 @@ PuffSensor::PuffSensor(int dataPin, int clkPin)
     calibrateBaseline();
 }
 
-int32_t PuffSensor::_readRawNonblocking() {
-    // If DATA is HIGH, sensor not ready -- don't wait
-    if (digitalRead(_dataPin) == HIGH) {
-        return 0;
-    }
-
+int32_t PuffSensor::_readRaw() {
     // Disable interrupts during bit-bang (WiFi/AsyncTCP can corrupt timing)
     portDISABLE_INTERRUPTS();
 
@@ -337,7 +332,15 @@ int32_t PuffSensor::_readRawBlocking() {
         if (timeout > 10000) return 0;
         delayMicroseconds(1);
     }
-    return _readRawNonblocking();
+    return _readRaw();
+}
+
+void PuffSensor::_adoptBaseline(int32_t raw) {
+    baseline = raw;
+    _maxRange = abs(raw) / 2;
+    if (_maxRange == 0) _maxRange = 100000;
+    _previousRaw = raw;
+    _offBaselineSince = 0;
 }
 
 void PuffSensor::calibrateBaseline(int samples) {
@@ -350,33 +353,33 @@ void PuffSensor::calibrateBaseline(int samples) {
         if (r != 0) {
             sum += r;
             count++;
+            _lastRawMs = millis();
         }
         delay(20);
     }
 
     if (count > 0) {
-        baseline = (int32_t)(sum / count);
-        _maxRange = abs(baseline) / 2;
-        if (_maxRange == 0) _maxRange = 100000;
-        _previousRaw = baseline;
+        _lastRaw = (int32_t)(sum / count);
+        _adoptBaseline(_lastRaw);
     }
 
     Serial.printf("  Baseline=%d range=%d\n", (int)baseline, (int)_maxRange);
 }
 
 void PuffSensor::poll() {
-    // Non-blocking read. Skip if sensor not ready (DATA high).
-    int32_t raw = _readRawNonblocking();
+    const unsigned long now = millis();
+    const bool available = digitalRead(_dataPin) == LOW;
+    const int32_t raw = available ? _readRaw() : 0;
+    // Between conversions DATA is high. A clocked zero, however, can mean
+    // a disconnected pull-down line and breaks the initial calibration run.
+    const bool expired = now - _lastRawMs > Config::PUFF_STALE_MS;
+    if (baseline == 0 && (expired || (available && raw == 0))) {
+        _offBaselineSince = 0;
+    }
     if (raw == 0) {
-        // No sample this cycle. _readRawNonblocking() returns 0 both for "not
-        // ready" and for a sensor that is gone: with INPUT_PULLDOWN a detached
-        // DATA line reads LOW, so 24 zero bits clock out. The cached value used
-        // to survive that forever — detectPuff() then saw delta 0 and never
-        // fired again, while main.cpp kept broadcasting the frozen level at
-        // 10 Hz, so the patient watched a plausible half-full bar with a dead
-        // click and /api/sensor still called it healthy. Drop the reading so
-        // the bar falls to zero and lastRaw()==0 marks it in the health snapshot.
-        if (_lastRaw != 0 && millis() - _lastRawMs > Config::PUFF_STALE_MS) {
+        // Drop the cached reading after a timeout so the bar falls to zero
+        // and the portal reports the outage.
+        if (_lastRaw != 0 && expired) {
             _lastRaw = 0;
             _offBaselineSince = 0;
             Serial.println("  Drucksensor: keine Daten mehr (Kabel lose? Spannung?)");
@@ -385,14 +388,14 @@ void PuffSensor::poll() {
     }
 
     _lastRaw = raw;
-    _lastRawMs = millis();
+    _lastRawMs = now;
 
     // Baseline tracking: slowly adapt to thermal drift.
     // Only adjust when the reading is close to baseline (no puff active).
     // Shift baseline by 1/256th of the delta per sample (~50Hz = full
     // correction in ~5 seconds for small drift).
     int32_t drift = raw - baseline;
-    if (abs(drift) < Config::PUFF_RAW_THRESHOLD / 2) {
+    if (baseline != 0 && abs(drift) < Config::PUFF_RAW_THRESHOLD / 2) {
         int32_t step = drift / 256;
         // Integer division stalls below 256 counts; nudge by one so the
         // baseline actually converges instead of parking a small offset.
@@ -406,25 +409,25 @@ void PuffSensor::poll() {
         // patient his only click until a reboot. Distinguish the two cases by
         // duration: a puff is brief, a new DC level persists. Adopt the new
         // level once it has held.
-        unsigned long now = millis();
         if (_offBaselineSince == 0) {
             _offBaselineSince = now;
-        } else if (now - _offBaselineSince > Config::PUFF_REBASE_MS) {
-            baseline = raw;
-            _maxRange = abs(baseline) / 2;
-            if (_maxRange == 0) _maxRange = 100000;
-            _previousRaw = raw;
-            _offBaselineSince = 0;
-            _rebaseCount++;
-            Serial.printf("  Drucksensor: Baseline neu uebernommen (%d, #%u)\n",
-                          (int)baseline, (unsigned)_rebaseCount);
+        } else if (now - _offBaselineSince >= Config::PUFF_REBASE_MS) {
+            const bool initial = baseline == 0;
+            _adoptBaseline(raw);
+            if (initial) {
+                Serial.printf("  Drucksensor: erkannt, Baseline=%d\n", (int)baseline);
+            } else {
+                _rebaseCount++;
+                Serial.printf("  Drucksensor: Baseline neu uebernommen (%d, #%u)\n",
+                              (int)baseline, (unsigned)_rebaseCount);
+            }
         }
     }
 }
 
 float PuffSensor::getLevel() {
     int32_t raw = _lastRaw;
-    if (raw == 0) return 0.0f;
+    if (baseline == 0 || raw == 0) return 0.0f;
 
     int32_t delta = abs(raw - baseline);
     float level = (float)delta / (float)_maxRange;
@@ -445,6 +448,7 @@ bool PuffSensor::detectPuff() {
 
     int32_t delta = raw - _previousRaw;
     _previousRaw = raw;  // ALWAYS update
+    if (baseline == 0) return false;
 
     bool result = false;
     if (abs(delta) > Config::PUFF_RAW_THRESHOLD) {

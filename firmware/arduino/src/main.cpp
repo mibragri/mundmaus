@@ -68,7 +68,7 @@ static String _otaTelemetry() {
         t += "&cy=" + String(joystick->centerY);
     }
     if (t.length()) t += "&";
-    if (puffSensor) {
+    if (puffSensor && puffSensor->ready()) {
         // Percent, not the bare 0.0-1.0 float: (int)getLevel() truncated every
         // reading below 1.0 to "0", so a sensor latched at 25 % looked exactly
         // like a healthy idle one. That is why the patient's dead click was
@@ -108,7 +108,7 @@ static void sensorTask(void* param) {
             if (joystick) {
                 joystick->calibrate();
             }
-            if (puffSensor) {
+            if (puffSensor->ready()) {
                 puffSensor->calibrateBaseline();
             }
 
@@ -118,7 +118,7 @@ static void sensorTask(void* param) {
             ev.value = 0;
             ev.intVal  = joystick ? joystick->centerX : 0;
             ev.intVal2 = joystick ? joystick->centerY : 0;
-            ev.intVal3 = puffSensor ? puffSensor->baseline : 0;
+            ev.intVal3 = puffSensor->ready() ? puffSensor->baseline : 0;
             xQueueSend(server->sensorQueue(), &ev, 0);
         }
 
@@ -187,28 +187,26 @@ static void sensorTask(void* param) {
             }
         }
 
-        // -- Puff sensor --
-        if (puffSensor) {
-            puffSensor->poll();
+        // Keep polling even before calibration so a reconnected sensor recovers.
+        puffSensor->poll();
 
-            // Broadcast puff level periodically
-            if ((now - lastPuffSend) > (unsigned long)Config::DEFAULT_PUFF_SEND_INTERVAL_MS) {
-                float level = puffSensor->getLevel();
-                static bool wasActive = false;
-                if (level > 0.02f) {
-                    server->sendPuffLevel(level);
-                    wasActive = true;
-                } else if (wasActive) {
-                    server->sendPuffLevel(0.0f);  // reset bar to zero
-                    wasActive = false;
-                }
-                lastPuffSend = now;
+        // Broadcast puff level periodically
+        if ((now - lastPuffSend) > (unsigned long)Config::DEFAULT_PUFF_SEND_INTERVAL_MS) {
+            float level = puffSensor->getLevel();
+            static bool wasActive = false;
+            if (level > 0.02f) {
+                server->sendPuffLevel(level);
+                wasActive = true;
+            } else if (wasActive) {
+                server->sendPuffLevel(0.0f);  // reset bar to zero
+                wasActive = false;
             }
+            lastPuffSend = now;
+        }
 
-            // Detect puff event
-            if (puffSensor->detectPuff()) {
-                server->sendAction("puff");
-            }
+        // Detect puff event
+        if (puffSensor->detectPuff()) {
+            server->sendAction("puff");
         }
 
         // Update heartbeat for WDT check in loop()
@@ -345,15 +343,12 @@ void setup() {
 
     esp_task_wdt_reset();
 
-    // Puff sensor (may fail if not connected)
+    // Keep the sensor even if the first calibration got no readings.
     puffSensor = new PuffSensor(PIN_PUFF_DATA, PIN_PUFF_CLK);
-    bool puffOk = (puffSensor->baseline != 0);
-    if (puffOk) {
+    if (puffSensor->ready()) {
         Serial.println("  Drucksensor: OK");
     } else {
-        Serial.println("  Drucksensor: nicht erkannt (Baseline=0)");
-        delete puffSensor;
-        puffSensor = nullptr;
+        Serial.println("  Drucksensor: Bitte Schlauch und Kabel prüfen. Erkennung läuft weiter.");
     }
 
     esp_task_wdt_reset();
@@ -362,7 +357,6 @@ void setup() {
     Serial.println("\n[Server]");
     server = new MundMausServer(wifi);
     server->hwStatus.joystick = joystickOk;
-    server->hwStatus.puff     = puffOk;
     server->setSensors(joystick, puffSensor);
     server->start();
 

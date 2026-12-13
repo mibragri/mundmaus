@@ -98,9 +98,13 @@ function connectWS(){
     }
     else if(d.type==='update_complete'){
       document.getElementById('upd-fill').style.width='100%';
-      _updating=true;
-      _fadeOut();
-      setTimeout(function(){fetch('/api/reboot',{method:'POST'}).catch(function(){})},1500);
+      _updating=d.reboot===true;
+      if(_updating) _fadeOut();
+      else {
+        document.getElementById('upd-status').style.display='block';
+        document.getElementById('upd-status').textContent='\u2713 Aktualisiert';
+        setTimeout(function(){location.reload();},1500);
+      }
     }
     else if(d.type==='update_error'){
       document.getElementById('upd-status').textContent='\u2717 Fehler: '+d.error;
@@ -251,7 +255,6 @@ static void discoverGames(std::vector<GameEntry>& out) {
 
 String generatePortal(WiFiManager& wifi, const PortalHwStatus& hw) {
     (void)wifi;
-    (void)hw;
 
     // Discover games from LittleFS
     std::vector<GameEntry> games;
@@ -270,6 +273,12 @@ String generatePortal(WiFiManager& wifi, const PortalHwStatus& hw) {
 
     // Head + title
     html += FPSTR(PORTAL_HEAD);
+    if (!hw.puff) {
+        html += F("<div role=\"alert\" style=\"max-width:800px;padding:1em;margin-bottom:1em;"
+                  "background:#FFD700;color:#000;font-size:1.4em;font-weight:700;line-height:1.4;"
+                  "border-radius:12px\">Pusten wird gerade nicht erkannt. Bitte prüfen, ob Schlauch "
+                  "und Kabel am Drucksensor fest sitzen – danach geht es von selbst wieder, ohne Neustart.</div>");
+    }
 
     // Update section (hidden by default, shown by JS if updates available)
     // Placed ABOVE the game grid so it's the first thing the user sees
