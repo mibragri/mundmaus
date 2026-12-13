@@ -101,20 +101,23 @@ for game in "${GAMES[@]}"; do
         ERRORS=$((ERRORS + 1))
     fi
 
-    # 8. The LittleFS .gz must exist AND match the source. This is the tracked,
-    # canonical archive: deploy-ota.sh ships THIS copy (not the gitignored
-    # games/*.gz build intermediate), and uploadfs bundles it — so verifying it
-    # here covers both delivery paths. A stale archive shipped under a bumped
-    # version would be pinned onto the patient's device forever (c3c2a2b class).
+    # 8. Require a LittleFS archive even if it is absent from the glob below.
     LFS_GZ="$PROJECT_DIR/firmware/arduino/data/www/${game}.html.gz"
     if [[ ! -f "$LFS_GZ" ]]; then
         echo "  arduino data: MISSING (firmware/arduino/data/www/${game}.html.gz)"
         ERRORS=$((ERRORS + 1))
-    elif ! cmp -s <(gunzip -c "$LFS_GZ") "$PROJECT_DIR/games/${game}.html"; then
-        echo "  arduino data: STALE (does not match games/${game}.html — regenerate)"
+    fi
+done
+
+# Both deploy-ota.sh and uploadfs ship these archives, including settings and shared JS.
+for archive in "$PROJECT_DIR"/firmware/arduino/data/www/*.gz; do
+    [[ -e "$archive" ]] || continue
+    name="${archive##*/}"
+    source="games/${name%.gz}"
+    # Process substitution hides gunzip's exit status, so check gzip integrity too.
+    if ! gzip -t "$archive" || ! cmp -s <(gunzip -c "$archive") "$PROJECT_DIR/$source"; then
+        echo "  arduino data: STALE (firmware/arduino/data/www/$name does not match $source — regenerate)"
         ERRORS=$((ERRORS + 1))
-    else
-        echo "  arduino data: OK"
     fi
 done
 

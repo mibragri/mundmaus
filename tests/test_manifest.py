@@ -9,7 +9,9 @@ opposite of what the code must do. They are inverted here instead, and the paths
 that had no coverage at all — the firmware version and the hash-driven bump —
 are covered.
 """
+import gzip
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -17,11 +19,12 @@ import pytest
 from update_manifest import scan_files, compute_hash, firmware_problem, shipped_problems, update_manifest
 
 
-def _shipped(project_dir, name, data):
+def _shipped(project_dir, name, *, mtime=0):
     """The archive deploy-ota.sh uploads for games/<name>: firmware/arduino/data/www/<name>.gz."""
     www = project_dir / 'firmware' / 'arduino' / 'data' / 'www'
     www.mkdir(parents=True, exist_ok=True)
-    (www / f'{name}.gz').write_bytes(data)
+    data = (project_dir / 'games' / name).read_bytes()
+    (www / f'{name}.gz').write_bytes(gzip.compress(data, mtime=mtime))
     return www / f'{name}.gz'
 
 
@@ -31,8 +34,8 @@ def project_dir(tmp_path):
     (tmp_path / 'games').mkdir()
     (tmp_path / 'games' / 'chess.html').write_text('<html>chess</html>')
     (tmp_path / 'games' / 'memo.html').write_text('<html>memo</html>')
-    _shipped(tmp_path, 'chess.html', b'gz-chess')
-    _shipped(tmp_path, 'memo.html', b'gz-memo')
+    _shipped(tmp_path, 'chess.html')
+    _shipped(tmp_path, 'memo.html')
     # None of these may reach the manifest.
     (tmp_path / 'main.py').write_text('# main')
     (tmp_path / 'boot.py').write_text('# boot')
@@ -116,7 +119,9 @@ def test_bumps_on_change(project_dir):
     manifest_path = project_dir / 'manifest.json'
     update_manifest(project_dir, manifest_path)
     (project_dir / 'games' / 'chess.html').write_text('<html>changed</html>')
+    _shipped(project_dir, 'chess.html')
     update_manifest(project_dir, manifest_path)
+    assert shipped_problems(project_dir) == []
 
     m = json.loads(manifest_path.read_text())
     assert m['files']['www/chess.html.gz']['version'] == 2
@@ -268,8 +273,8 @@ def test_shared_scripts_come_before_the_pages_that_load_them(project_dir):
     connection to the device; listed first, the scripts are in place before any page needs them."""
     (project_dir / 'games' / 'device-link.js').write_text('// link')
     (project_dir / 'games' / 'conn-guard.js').write_text('// guard')
-    _shipped(project_dir, 'device-link.js', b'gz-link')
-    _shipped(project_dir, 'conn-guard.js', b'gz-guard')
+    _shipped(project_dir, 'device-link.js')
+    _shipped(project_dir, 'conn-guard.js')
     manifest_path = project_dir / 'manifest.json'
     update_manifest(project_dir, manifest_path)
 
@@ -311,7 +316,7 @@ def test_a_rebuilt_archive_does_not_bump_the_version(project_dir):
     only the source decides the bump; the new archive just gets its hash recorded."""
     manifest_path = project_dir / 'manifest.json'
     update_manifest(project_dir, manifest_path)
-    shipped = _shipped(project_dir, 'chess.html', b'gz-chess, rebuilt')
+    shipped = _shipped(project_dir, 'chess.html', mtime=1)
     update_manifest(project_dir, manifest_path)
     entry = json.loads(manifest_path.read_text())['files']['www/chess.html.gz']
     assert entry['version'] == 1
@@ -326,7 +331,7 @@ def test_shipped_files_matching_the_manifest_pass(project_dir):
 def test_an_archive_rebuilt_after_the_manifest_is_reported(project_dir):
     """Deployed as is, every device would reject the file: its bytes no longer match the manifest."""
     update_manifest(project_dir, project_dir / 'manifest.json')
-    _shipped(project_dir, 'memo.html', b'gz-memo, rebuilt later')
+    _shipped(project_dir, 'memo.html', mtime=1)
     problems = shipped_problems(project_dir)
     assert len(problems) == 1 and 'www/memo.html.gz' in problems[0], problems
 
@@ -337,3 +342,47 @@ def test_an_entry_without_file_hash_is_reported(project_dir):
     del m['files']['www/chess.html.gz']['file_sha256']
     (project_dir / 'manifest.json').write_text(json.dumps(m))
     assert any('www/chess.html.gz' in p for p in shipped_problems(project_dir))
+
+
+@pytest.mark.parametrize('name', ['settings.html', 'conn-guard.js'])
+def test_a_source_newer_than_its_archive_fails_check_shipped(project_dir, name):
+    source = project_dir / 'games' / name
+    source.write_bytes(b'old')
+    _shipped(project_dir, name)
+    update_manifest(project_dir)
+    assert shipped_problems(project_dir) == []
+
+    source.write_bytes(b'new')
+    problems = shipped_problems(project_dir)
+    assert len(problems) == 1
+    assert f'gzip -9 -n -c games/{name} > firmware/arduino/data/www/{name}.gz' in problems[0]
+
+
+def test_update_refuses_when_archive_differs_from_source(project_dir):
+    (project_dir / 'games' / 'chess.html').write_bytes(b'changed')
+    with pytest.raises(SystemExit, match='chess.html.gz'):
+        update_manifest(project_dir)
+    assert not (project_dir / 'manifest.json').exists()
+
+
+def test_missing_source_fails_check_shipped(project_dir):
+    update_manifest(project_dir)
+    (project_dir / 'games' / 'memo.html').unlink()
+    assert any('games/memo.html' in p and 'missing' in p for p in shipped_problems(project_dir))
+
+
+def test_check_games_reports_each_stale_non_game_archive(tmp_path):
+    script = tmp_path / 'tools' / 'check-games.sh'
+    script.parent.mkdir()
+    script.write_bytes((Path(__file__).resolve().parents[1] / 'tools' / script.name).read_bytes())
+    (tmp_path / 'games').mkdir()
+    for name in ('settings.html', 'conn-guard.js'):
+        source = tmp_path / 'games' / name
+        source.write_bytes(b'old')
+        _shipped(tmp_path, name)
+        source.write_bytes(b'new')
+
+    result = subprocess.run(['bash', str(script)], capture_output=True, text=True)
+    assert result.returncode == 1
+    assert result.stdout.count('STALE') == 2
+    assert 'settings.html.gz' in result.stdout and 'conn-guard.js.gz' in result.stdout

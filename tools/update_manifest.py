@@ -2,10 +2,12 @@
 """Generate/update manifest.json by detecting file changes via SHA256."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import os
 import re
+import zlib
 from pathlib import Path
 
 # FIRMWARE_EXCLUDES used to live here, listing boot.py and friends as "never
@@ -26,6 +28,25 @@ def shipped_path(project_dir, name):
     if name.startswith('www/'):
         return project_dir / SHIPPED_WWW / name[len('www/'):]
     return project_dir / name
+
+
+def _archive_problem(project_dir, archive):
+    """Compare the deployed gzip payload with the source that determines its version."""
+    source = Path(GAME_DIR) / archive.stem
+    shipped = SHIPPED_WWW / archive.name
+    if not (project_dir / source).is_file():
+        return f"{shipped}: source {source} is missing"
+    regenerate = f"regenerate with gzip -9 -n -c {source} > {shipped}"
+    if not archive.is_file():
+        return f"{shipped} is missing — {regenerate}"
+    try:
+        with gzip.open(archive, 'rb') as payload:
+            if payload.read() == (project_dir / source).read_bytes():
+                return ''
+        reason = f"does not match {source}"
+    except (OSError, EOFError, zlib.error) as exc:
+        reason = f"cannot verify against {source} ({exc})"
+    return f"{shipped} {reason} — {regenerate}"
 
 
 def _with_shipped(entry, path):
@@ -138,10 +159,8 @@ def update_manifest(project_dir, manifest_path=None):
             version = old_ver                # unchanged
 
         shipped = shipped_path(project_dir, name)
-        if not shipped.is_file():
-            raise SystemExit(
-                f"ERROR: {shipped} is missing — run tools/check-games.sh, which builds it. Without it "
-                f"{name} gets no file_sha256 and devices skip it.")
+        if problem := _archive_problem(project_dir, shipped):
+            raise SystemExit(f"ERROR: {problem}")
         entry = _with_shipped({'version': version, 'sha256': h}, shipped)
         if f['firmware']:
             entry['firmware'] = True
@@ -216,15 +235,15 @@ def firmware_problem(project_dir, manifest_path=None):
 
 
 def shipped_problems(project_dir, manifest_path=None):
-    """One line per manifest entry whose local file differs from its file_sha256 / file_size.
-
-    Deployed like that, every device from 4.2.18 on would reject the file.
-    """
+    """Check upload hashes and sizes, plus the source of each www archive."""
     project_dir = Path(project_dir)
     manifest_path = Path(manifest_path) if manifest_path else project_dir / 'manifest.json'
     problems = []
     for name, entry in json.loads(manifest_path.read_text()).get('files', {}).items():
         path = shipped_path(project_dir, name)
+        if name.startswith('www/') and name.endswith('.gz') and path.is_file():
+            if problem := _archive_problem(project_dir, path):
+                problems.append(problem)
         if 'file_sha256' not in entry or 'file_size' not in entry:
             problems.append(f"{name}: no file_sha256/file_size in manifest.json — run tools/update_manifest.py")
         elif not path.is_file():
@@ -241,7 +260,7 @@ def main():
                         help='change nothing; fail unless manifest.json describes firmware.bin')
     parser.add_argument('--check-shipped', action='store_true',
                         help='change nothing; fail unless every file to upload matches its '
-                             'file_sha256 and file_size in manifest.json')
+                             'file_sha256 and file_size in manifest.json and www archives match their sources')
     args = parser.parse_args()
     project_dir = Path(__file__).parent.parent
     manifest_path = project_dir / 'manifest.json'
