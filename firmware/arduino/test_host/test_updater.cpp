@@ -63,23 +63,23 @@ static void twoValidImages() { g_running = &g_ota1; g_state[&g_ota0] = ESP_OTA_I
 static void a1() {
   std::printf("A1 LittleFS formatiert, NVS kennt die Versionen noch\n");
   resetFakes(); serveManifest(4214); nvsKnowsVersions(4214);  // LittleFS empty
-  auto r = Updater::checkManifest("");
+  auto r = Updater::checkManifest();
   const auto* chess = offered(r, "www/chess.html.gz");
   CHECK(chess && offered(r, "www/memo.html.gz"), "fehlende Spieldateien werden wieder angeboten");
   CHECK(chess && chess->localVer == 0, "eine fehlende Datei gilt als Version 0");
 
   resetFakes(); serveManifest(4214); nvsKnowsVersions(4214);
   g_files = {"/www/memo.html.gz"};
-  r = Updater::checkManifest("");
+  r = Updater::checkManifest();
   CHECK(offered(r, "www/chess.html.gz") && !offered(r, "www/memo.html.gz"), "eine einzeln verlorene Datei wird angeboten, die vorhandene nicht");
 
   resetFakes(); serveManifest(4214); nvsKnowsVersions(4214);
   g_files = {"/www/chess.html.gz", "/www/memo.html.gz"};
-  CHECK(Updater::checkManifest("").available.empty(), "Kontrolle: Normalbetrieb bietet nichts an");
+  CHECK(Updater::checkManifest().available.empty(), "Kontrolle: Normalbetrieb bietet nichts an");
 
   resetFakes(); serveManifest(4214);  // fresh flash: NVS empty, files present
   g_files = {"/www/chess.html.gz", "/www/memo.html.gz"};
-  CHECK(Updater::checkManifest("").available.empty(), "Kontrolle: frisch geflasht, Dateien da -> nichts angeboten");
+  CHECK(Updater::checkManifest().available.empty(), "Kontrolle: frisch geflasht, Dateien da -> nichts angeboten");
 }
 
 // --- A2: only crashes may count toward the boot-loop rollback ------------------------------
@@ -116,18 +116,18 @@ static void a2Version() {
   std::printf("A2 Versionsabgleich nach einem Rueckfall (laufendes Image 4214)\n");
   resetFakes(); serveManifest(4215); nvsKnowsVersions(4215);  // NVS still claims the lost 4215
   g_files = {"/www/chess.html.gz", "/www/memo.html.gz"};
-  const auto r = Updater::checkManifest("");
+  const auto r = Updater::checkManifest();
   const auto* fw = offered(r, "firmware.bin");
   CHECK(fw != nullptr, "die verlorene 4215 wird wieder angeboten");
   CHECK(fw && fw->localVer == 4214, "installiert gilt die tatsaechlich laufende 4214");
 
   resetFakes(); serveManifest(4214); nvsKnowsVersions(4213);
   g_files = {"/www/chess.html.gz", "/www/memo.html.gz"};
-  CHECK(Updater::checkManifest("").available.empty(), "Kontrolle: veraltetes NVS nach USB-Flash -> kein Update auf sich selbst");
+  CHECK(Updater::checkManifest().available.empty(), "Kontrolle: veraltetes NVS nach USB-Flash -> kein Update auf sich selbst");
 
   resetFakes(); serveManifest(4213); nvsKnowsVersions(4214);
   g_files = {"/www/chess.html.gz", "/www/memo.html.gz"};
-  CHECK(Updater::checkManifest("").available.empty(), "Kontrolle: aeltere Firmware auf dem Server wird nicht angeboten");
+  CHECK(Updater::checkManifest().available.empty(), "Kontrolle: aeltere Firmware auf dem Server wird nicht angeboten");
 }
 
 // --- 8b23: OTA network calls run one at a time ---------------------------------------------
@@ -140,8 +140,8 @@ static void t8b23Serial() {
   resetFakes(); serveManifest(4214); g_files = games;
   g_httpGetMs = 50;  // each connection stays open long enough for the other task to arrive
   Updater::CheckResult boot, portal;
-  std::thread a([&] { boot = Updater::checkManifest(""); });
-  std::thread b([&] { portal = Updater::checkManifest(""); });
+  std::thread a([&] { boot = Updater::checkManifest(); });
+  std::thread b([&] { portal = Updater::checkManifest(); });
   a.join(); b.join();
   CHECK(g_httpMaxOpen == 1, "Boot-Task und Portal-Check halten nie zugleich eine Verbindung");
   CHECK(!boot.offline && !portal.offline, "beide Abrufe kommen durch, der zweite nur spaeter");
@@ -149,17 +149,17 @@ static void t8b23Serial() {
   resetFakes(); serveManifest(4214); g_files = games;
   g_httpGetMs = 50;
   std::thread c([] { Updater::fetchRemoteSettings(); });
-  std::thread d([] { Updater::checkManifest(""); });
+  std::thread d([] { Updater::checkManifest(); });
   c.join(); d.join();
   CHECK(g_httpMaxOpen == 1, "Remote-Settings und Manifest-Abruf nacheinander");
 
   resetFakes(); serveManifest(4214); g_files = games;
-  Updater::checkManifest("");
+  Updater::checkManifest();
   CHECK(g_httpMaxOpen == 1 && g_httpOpen == 0, "Manifest und Signatur ueber eine einzige Verbindung, danach geschlossen");
 
   resetFakes(); serveManifest(4214); g_files = games;
   g_httpCertFails = true;
-  CHECK(!Updater::checkManifest("").offline && g_httpMaxOpen == 1 && g_httpOpen == 0, "ebenso ohne Zertifikat");
+  CHECK(!Updater::checkManifest().offline && g_httpMaxOpen == 1 && g_httpOpen == 0, "ebenso ohne Zertifikat");
 
   resetFakes(); g_sigOk = true;
   g_http[BASE + "/settings.json"] = {200, "{}"};
@@ -175,14 +175,14 @@ static void t8b23Confirm() {
   const std::set<std::string> games = {"/www/chess.html.gz", "/www/memo.html.gz"};
   resetFakes(); serveManifest(4214); g_files = games;
   g_httpFailNext = 2;  // first attempt: checked connection and fallback both fail
-  auto r = Updater::checkManifestVerified("", 3, 15000);
+  auto r = Updater::checkManifestVerified(3, 15000);
   CHECK(r.verified, "zweiter Versuch per Zertifikat bestaetigt das Image");
   CHECK(g_httpGets == 4, "dafuer genau ein weiterer Abruf (Manifest und .sig)");
 
   resetFakes(); serveManifest(4214); g_files = games;
   g_httpFailNext = 1000;  // server gone for good
   const unsigned long t0 = millis();
-  r = Updater::checkManifestVerified("", 3, 15000);
+  r = Updater::checkManifestVerified(3, 15000);
   CHECK(!r.verified, "Kontrolle: Server dauerhaft weg -> unbestaetigt, der Rueckfall bleibt");
   CHECK(g_httpGets == 6, "Kontrolle: drei Versuche, je geprueft und Rueckfall");
   CHECK(millis() - t0 == 2 * 15000, "Kontrolle: zwei Pausen zwischen drei Versuchen, keine danach");
@@ -190,11 +190,11 @@ static void t8b23Confirm() {
   resetFakes(); serveManifest(4214); g_files = games;
   g_http[MANIFEST_URL + ".sig"] = {200, "c2ln"};
   g_httpCertFails = true; g_sigOk = true;  // only the signed fallback ever answers
-  r = Updater::checkManifestVerified("", 3, 15000);
+  r = Updater::checkManifestVerified(3, 15000);
   CHECK(!r.verified && !r.offline, "Kontrolle: Manifest nur ueber den Signatur-Rueckfall -> geladen, aber nicht bestaetigt");
 
   resetFakes(); serveManifest(4214); g_files = games;
-  r = Updater::checkManifestVerified("", 3, 15000);
+  r = Updater::checkManifestVerified(3, 15000);
   CHECK(r.verified && g_httpGets == 2, "Kontrolle: klappt der erste Abruf, gibt es keinen zweiten (nur Manifest und .sig)");
 }
 
@@ -211,20 +211,21 @@ static void t2dccManifest() {
 
   resetFakes(); serveManifest(4214); g_files = games;
   g_sigOk = false;
-  auto r = Updater::checkManifest("");
+  auto r = Updater::checkManifest();
   CHECK(r.offline && r.available.empty(), "ungueltige Signatur: Manifest abgelehnt");
 
   resetFakes(); serveManifest(4214); g_files = games;
   g_http.erase(MANIFEST_URL + ".sig");
-  CHECK(Updater::checkManifest("").offline, "fehlende Signatur: Manifest abgelehnt");
+  CHECK(Updater::checkManifest().offline, "fehlende Signatur: Manifest abgelehnt");
 
   resetFakes(); serveManifest(4214); g_files = games;
   g_http[MANIFEST_URL].second += std::string(20000, ' ');  // still valid JSON
-  CHECK(Updater::checkManifest("").offline, "Manifest ueber der Groessengrenze wird nicht gelesen");
+  CHECK(Updater::checkManifest().offline, "Manifest ueber der Groessengrenze wird nicht gelesen");
 
   resetFakes(); serveManifest(4214); g_files = games;
-  r = Updater::checkManifest("");
+  r = Updater::checkManifest();
   CHECK(!r.offline && r.verified, "Kontrolle: signiert und per Zertifikat -> geladen und bestaetigt");
+  CHECK(!g_httpSawQuery, "der Abruf haengt nichts an die Adresse an, auch keine Sensorwerte");
 }
 
 static void t2dccEntries() {
@@ -232,7 +233,7 @@ static void t2dccEntries() {
   resetFakes();
   serveFiles({{"www/chess.html.gz", 3, "chess-v3"}, {"www/../nvs.gz", 1, "x"}, {"config/a.gz", 1, "x"},
               {"www/sub/a.gz", 1, "x"}, {"www/.gz", 1, "x"}, {"www/evil.bin", 9999, "x", true}});
-  auto r = Updater::checkManifest("");
+  auto r = Updater::checkManifest();
   CHECK(offered(r, "www/chess.html.gz"), "Kontrolle: www/<name>.gz wird angeboten");
   CHECK(!offered(r, "www/../nvs.gz") && !offered(r, "config/a.gz") && !offered(r, "www/sub/a.gz") &&
         !offered(r, "www/.gz"), "Namen ausserhalb von www/<name>.gz werden nicht angeboten");
@@ -244,7 +245,7 @@ static void t2dccEntries() {
                                R"("www/big.html.gz":{"version":1,"file_sha256":")" + sha256Hex("x") +
                                R"(","file_size":300000}}})"};
   g_http[MANIFEST_URL + ".sig"] = {200, "c2ln"}; g_sigOk = true;
-  r = Updater::checkManifest("");
+  r = Updater::checkManifest();
   CHECK(!r.offline, "Kontrolle: das Manifest selbst wird angenommen");
   CHECK(!offered(r, "www/chess.html.gz"), "Eintrag ohne Hash wird nicht angeboten");
   CHECK(!offered(r, "www/memo.html.gz"), "Eintrag mit kaputtem Hash wird nicht angeboten");
@@ -254,19 +255,19 @@ static void t2dccEntries() {
 static void t2dccGames() {
   std::printf("2dcc Spieldateien nur mit dem Hash aus dem Manifest\n");
   resetFakes(); serveFiles({{"www/chess.html.gz", 3, "chess-v3"}});
-  auto r = Updater::checkManifest("");
+  auto r = Updater::checkManifest();
   g_http[BASE + "/www/chess.html.gz"].second = "memo-v2!";  // other bytes, same length
   CHECK(!Updater::installGameUpdates(r.available, nullptr) && !g_files.count("/www/chess.html.gz"),
         "Inhalt mit anderem Hash wird nicht installiert");
 
   resetFakes(); serveFiles({{"www/chess.html.gz", 3, "chess-v3"}});
-  r = Updater::checkManifest("");
+  r = Updater::checkManifest();
   g_http[BASE + "/www/chess.html.gz"].second = "chess-v3 und mehr";
   CHECK(!Updater::installGameUpdates(r.available, nullptr) && !g_files.count("/www/chess.html.gz"),
         "Inhalt mit anderer Groesse wird nicht installiert");
 
   resetFakes(); serveFiles({{"www/chess.html.gz", 3, "chess-v3"}});
-  r = Updater::checkManifest("");
+  r = Updater::checkManifest();
   CHECK(Updater::installGameUpdates(r.available, nullptr) && g_fileData["/www/chess.html.gz"] == "chess-v3",
         "Kontrolle: passender Inhalt wird installiert");
 }
@@ -274,14 +275,14 @@ static void t2dccGames() {
 static void t2dccFirmware() {
   std::printf("2dcc Firmware nur mit dem Hash aus dem Manifest\n");
   resetFakes(); serveFiles({{"firmware.bin", 4218, "FIRMWARE-4218", true}});
-  auto r = Updater::checkManifest("");
+  auto r = Updater::checkManifest();
   const auto* fw = offered(r, "firmware.bin");
   g_http[BASE + "/firmware.bin"].second = "FIRMWARE-EVIL";  // same length
   CHECK(fw && !Updater::installFirmwareUpdate(*fw, nullptr) && !g_updateEnded,
         "Firmware mit anderem Hash wird nicht uebernommen");
 
   resetFakes(); serveFiles({{"firmware.bin", 4218, "FIRMWARE-4218", true}});
-  r = Updater::checkManifest("");
+  r = Updater::checkManifest();
   fw = offered(r, "firmware.bin");
   CHECK(fw && Updater::installFirmwareUpdate(*fw, nullptr) && g_updateEnded,
         "Kontrolle: passende Firmware wird uebernommen");

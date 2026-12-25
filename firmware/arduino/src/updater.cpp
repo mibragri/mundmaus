@@ -198,12 +198,6 @@ static String _otaBase() {
 #endif
 }
 
-// Strip a query string so the detached signature is the one next to the file.
-static String _sigUrl(const String& url) {
-    const int q = url.indexOf('?');
-    return (q >= 0 ? url.substring(0, q) : url) + ".sig";
-}
-
 /// Configure HTTPClient for OTA server with device identification.
 static bool _beginHttps(HTTPClient& http, const String& url) {
     _waitForClock();
@@ -292,7 +286,7 @@ static bool _readBody(HTTPClient& http, int maxBytes, String& out) {
 // connection open for reuse, so a second client here meant two TLS sessions at once. That left
 // about 5 KB of heap, and for those seconds the web server could not build a page.
 static bool _signatureMatches(HTTPClient& http, bool insecure, const String& url, const uint8_t* msg, size_t len) {
-    const String sigUrl = _sigUrl(url);
+    const String sigUrl = url + ".sig";
     int code = -1;
     if (!insecure) code = _openGet(http, sigUrl, insecure);
     else if (_beginInsecure(http, sigUrl)) code = http.GET();
@@ -355,18 +349,12 @@ static bool _isInstallableName(const String& name, bool isFirmware) {
 // MANIFEST CHECK
 // ============================================================
 
-CheckResult checkManifest(const String& telemetry) {
+CheckResult checkManifest() {
     NetLock net;
     CheckResult result;
     result.offline = true;
 
-    // Build manifest URL — optional telemetry as query string so the OTA
-    // server's access log records sensor health (no usage data).
-    String url = _otaBase() + "/manifest.json";
-    if (telemetry.length() > 0) {
-        url += "?";
-        url += telemetry;
-    }
+    const String url = _otaBase() + "/manifest.json";
 
     HTTPClient http;
     bool viaFallback = false;
@@ -528,10 +516,10 @@ CheckResult checkManifest(const String& telemetry) {
     return result;
 }
 
-CheckResult checkManifestVerified(const String& telemetry, int attempts, uint32_t pauseMs) {
+CheckResult checkManifestVerified(int attempts, uint32_t pauseMs) {
     CheckResult result;
     for (int attempt = 1; attempt <= attempts; ++attempt) {
-        result = checkManifest(telemetry);
+        result = checkManifest();
         if (result.verified || attempt == attempts) break;
         Serial.printf("  OTA: Manifest nicht per Zertifikat (Versuch %d von %d), neuer Versuch in %lu s\n",
                       attempt, attempts, (unsigned long)(pauseMs / 1000));

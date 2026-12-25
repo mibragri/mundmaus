@@ -13,12 +13,13 @@ extern std::map<std::string, std::pair<int, std::string>> g_http;  // url withou
 extern std::atomic<int> g_httpFailNext;    // the next n GETs fail like an unreachable server (-1)
 extern std::atomic<bool> g_httpCertFails;  // a GET on a certificate-checked connection fails (-1)
 extern std::atomic<int> g_httpGetMs;       // each GET keeps its connection open this long
+extern std::atomic<bool> g_httpSawQuery;   // some URL carried a query string
 extern std::atomic<int> g_httpGets, g_httpOpen, g_httpMaxOpen;  // GETs made; connections open now, at most
 class HTTPClient {
  public:
   ~HTTPClient() { close(); }
   void setConnectTimeout(int32_t) {} void setTimeout(uint16_t) {} void setFollowRedirects(followRedirects_t) {}
-  bool begin(const String& url) { std::string u = url.c_str(); url_ = u.substr(0, u.find('?')); checked_ = false; return true; }
+  bool begin(const String& url) { std::string u = url.c_str(); url_ = u.substr(0, u.find('?')); if (url_ != u) g_httpSawQuery = true; checked_ = false; return true; }
   bool begin(const String& url, const char*) { begin(url); checked_ = true; return true; }
   void setUserAgent(const String&) {} void addHeader(const String&, const String&) {}
   int GET() {

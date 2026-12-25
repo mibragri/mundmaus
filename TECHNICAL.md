@@ -177,13 +177,13 @@ und das Portal zeigt einen Hinweis zur Kontrolle von Schlauch und Kabel, der von
 selbst wieder verschwindet. "Kalibrieren" uebernimmt den Ruhedruck sofort, wenn der
 Sensor Messwerte liefert; sonst meldet die Einstellungsseite, dass er nicht antwortet.
 
-`/api/sensor` und die Telemetrie im Update-Abruf unterscheiden dabei drei Faelle:
+`/api/sensor` unterscheidet dabei drei Faelle:
 
-| Zustand | `/api/sensor` | Telemetrie |
-|---------|---------------|------------|
-| seit dem Start kein Messwert | `calibrated: false, stale: true` | `p=na&pr=0`, ohne `pb` |
-| Ruhedruck noch nicht bestimmt | `calibrated: false, stale: false` | `p=na`, `pr` ungleich 0, ohne `pb` |
-| ausgefallen | `calibrated: true, stale: true` | `p=na&pb=<letzter Ruhedruck>&pr=0` |
+| Zustand | `/api/sensor` |
+|---------|---------------|
+| seit dem Start kein Messwert | `calibrated: false, stale: true` |
+| Ruhedruck noch nicht bestimmt | `calibrated: false, stale: false` |
+| ausgefallen | `calibrated: true, stale: true` |
 
 **Limitierung:** Nur Pusten (Ueberdruck), kein Saugen. Fuer Sip-and-Puff
 waere ein Differenzdrucksensor (MPXV7002DP) noetig.
@@ -365,7 +365,9 @@ Signaturen (`<datei>.sig`). Das Portal zeigt verfuegbare Updates an — der User
    `tools/ota_soll.py` die sha256 jeder veroeffentlichten Datei nach
    `~/data/mundmaus/ota-soll.json`, als Soll fuer eine Pruefung von aussen; solange
    `ota-soll.laeuft` daneben liegt, aendern sich die Dateien gerade (oder der Deploy brach ab)
-5. Das Geraet prueft beim naechsten Boot und danach alle 3 Stunden
+5. Das Geraet prueft beim naechsten Boot und danach alle 3 Stunden. Dabei nennt es
+   Firmware-Version und Geraetenummer (User-Agent). Bis 4.2.18 haengte es ausserdem
+   Sensorwerte an die Adresse des Manifests an
 
 **Basic-Auth-Zugangsdaten** liegen je Variante woanders: Arduino als Build-Flag
 `OTA_AUTH_B64`, MicroPython in `ota_auth.py` (gitignored, nicht im Repo). Die

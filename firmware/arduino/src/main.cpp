@@ -49,44 +49,6 @@ static void core0HeartbeatTask(void*) {
 // was another connect attempt cycling the radio out from under them.
 static std::atomic<unsigned long> lastApRetry{0};
 
-// Sensor health snapshot for the OTA manifest poll. The OTA server's access
-// log records the query string so we can diagnose patient devices remotely
-// (no usage data — just calibration + idle sensor state).
-//
-// Thread-safety: rawX/rawY are written by the sensor task on Core 1 at 50 Hz;
-// this function is called from the OTA boot/periodic tasks (Core 0 or 1).
-// Individual int reads are atomic on Xtensa (aligned 32-bit), but the four
-// reads here are not a consistent snapshot. That is acceptable: telemetry is
-// for offline diagnostics, not control flow — a torn pair just shows a
-// transient state that the next 3h poll will smooth out.
-static String _otaTelemetry() {
-    String t;
-    if (joystick) {
-        t  = "jx=" + String(joystick->rawX);
-        t += "&jy=" + String(joystick->rawY);
-        t += "&cx=" + String(joystick->centerX);
-        t += "&cy=" + String(joystick->centerY);
-    }
-    if (t.length()) t += "&";
-    if (!puffSensor) return t + "p=na";
-    if (puffSensor->ready()) {
-        // Percent, not the bare 0.0-1.0 float: (int)getLevel() truncated every
-        // reading below 1.0 to "0", so a sensor latched at 25 % looked exactly
-        // like a healthy idle one. That is why the patient's dead click was
-        // invisible here and only surfaced when he reported it.
-        // baseline/raw/rebases make a stuck baseline diagnosable remotely.
-        t += "p="    + String((int)(puffSensor->getLevel() * 100.0f));
-    } else {
-        t += "p=na";
-    }
-    // Without p: pb present = worked and dropped out, only pr nonzero = still calibrating,
-    // pr=0 without pb = never answered since boot.
-    if (puffSensor->calibrated()) t += "&pb=" + String((int)puffSensor->baseline);
-    t += "&pr="  + String((int)puffSensor->lastRaw());
-    t += "&prb=" + String((unsigned)puffSensor->rebaseCount());
-    return t;
-}
-
 // ============================================================
 // SENSOR TASK (FreeRTOS, Core 1, 50Hz)
 // ============================================================
@@ -416,9 +378,8 @@ void setup() {
                 auto* s = static_cast<MundMausServer*>(param);
                 const bool confirming = _imagePendingVerify();
                 Updater::CheckResult otaResult = confirming
-                    ? Updater::checkManifestVerified(_otaTelemetry(), Config::OTA_CONFIRM_ATTEMPTS,
-                                                     Config::OTA_CONFIRM_PAUSE_MS)
-                    : Updater::checkManifest(_otaTelemetry());
+                    ? Updater::checkManifestVerified(Config::OTA_CONFIRM_ATTEMPTS, Config::OTA_CONFIRM_PAUSE_MS)
+                    : Updater::checkManifest();
                 if (confirming) {
                     if (otaResult.verified) {
                         Updater::markBootOk();
@@ -617,7 +578,7 @@ void loop() {
         otaCheckRunning = true;
         if (xTaskCreate([](void* param) {
             Serial.println("[OTA] Periodische Pruefung...");
-            Updater::CheckResult result = Updater::checkManifest(_otaTelemetry());
+            Updater::CheckResult result = Updater::checkManifest();
             if (!result.offline) {
                 Serial.printf("[OTA] %d Updates verfuegbar\n", result.available.size());
             }
