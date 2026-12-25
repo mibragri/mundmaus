@@ -2,9 +2,152 @@
 #include <Arduino.h>
 #include "config.h"
 #include "fakes.h"
+#include <functional>
+#include <sys/wait.h>
+#include <unistd.h>
+
+using Nvs = decltype(g_nvs);
+
+// One power cycle: a child process with untouched Config globals gets the NVS contents, loads them
+// as setup() does and runs `session`. Returns the NVS contents it leaves behind. Only valid while
+// this process has not used Config itself.
+static Nvs boot(const Nvs& nvs, const std::function<void()>& session) {
+  int fd[2];
+  if (pipe(fd) != 0) std::abort();
+  std::fflush(stdout);
+  const pid_t pid = fork();
+  if (pid < 0) std::abort();
+  if (pid == 0) {
+    const int before = failures();
+    g_nvs = nvs;
+    Config::load();
+    session();
+    std::fflush(stdout);
+    FILE* out = fdopen(fd[1], "w");
+    for (const auto& [ns, keys] : g_nvs)
+      for (const auto& [key, value] : keys) std::fprintf(out, "%s %s %s\n", ns.c_str(), key.c_str(), value.c_str());
+    std::fclose(out);
+    _exit(failures() - before);
+  }
+  close(fd[1]);
+  Nvs left;
+  FILE* in = fdopen(fd[0], "r");
+  char ns[32], key[32], value[32];
+  while (std::fscanf(in, "%31s %31s %31s", ns, key, value) == 3) left[ns][key] = value;
+  std::fclose(in);
+  int status = 0;
+  waitpid(pid, &status, 0);
+  if (!WIFEXITED(status)) { std::printf("  FAIL  Boot abgestuerzt\n"); ++failures(); }
+  else failures() += WEXITSTATUS(status);
+  return left;
+}
+
+static int fetch(std::initializer_list<std::pair<const char*, int>> values) {
+  JsonDocument remote;
+  for (const auto& [key, value] : values) remote[key] = value;
+  return Config::applyRemote(remote);
+}
+
+static int reference(const char* key) {
+  JsonDocument doc;
+  Config::getReference(doc);
+  return doc[key] | -1;
+}
+
+static void powerCycles() {
+  std::printf("R5 Lokal gespeicherter Wert ueberlebt Neustart ohne Internet und fremdes Speichern\n");
+  Nvs nvs = boot({}, [] {
+    fetch({{"NAV_THRESHOLD", 400}});
+    Config::update("NAV_THRESHOLD", 450);  // equals the factory default
+    CHECK(Config::save(), "450 gespeichert");
+  });
+  nvs = boot(nvs, [] {
+    CHECK(Config::NAV_THRESHOLD == 450, "450 nach Neustart");
+    Config::update("PUFF_RAW_THRESHOLD", 60000);
+    CHECK(Config::save(), "nur Pusten geaendert");
+    fetch({{"NAV_THRESHOLD", 400}});
+    CHECK(Config::NAV_THRESHOLD == 450, "450 bleibt nach dem naechsten Fernabruf");
+  });
+
+  std::printf("R5 Dasselbe, wenn noch nie ein Fernwert ankam (erster Start nach dem Update)\n");
+  boot({{"settings", {{"NAV_THRESHOLD", "450"}}}}, [] {
+    Config::update("PUFF_RAW_THRESHOLD", 60000);
+    CHECK(Config::save() && g_nvs["settings"].count("NAV_THRESHOLD"), "450 bleibt gespeichert");
+    Config::update("NAV_THRESHOLD", 500);
+    Config::save();
+    Config::update("NAV_THRESHOLD", 450);
+    CHECK(Config::save() && !g_nvs["settings"].count("NAV_THRESHOLD"), "bewusst zurueck auf Standard entfernt ihn");
+  });
+
+  std::printf("R5 Fernwert gilt auch nach einem Neustart ohne Internet\n");
+  nvs = boot({}, [] {
+    fetch({{"NAV_THRESHOLD", 400}});
+    Config::update("NAV_THRESHOLD", 400);
+    CHECK(Config::save() && g_nvs["settings"].empty(), "Fernwert wird nicht lokal festgeschrieben");
+  });
+  nvs = boot(nvs, [] {
+    CHECK(Config::NAV_THRESHOLD == 400, "400 ohne Internet");
+    fetch({{"DEADZONE", 160}});  // NAV_THRESHOLD was withdrawn on the server
+  });
+  boot(nvs, [] {
+    CHECK(Config::NAV_THRESHOLD == Config::DEFAULT_NAV_THRESHOLD && Config::DEADZONE == 160,
+          "zurueckgezogener Fernwert faellt beim naechsten Start auf den Standard");
+  });
+
+  std::printf("R3 Mindestabstand gilt auch beim Laden\n");
+  boot({{"settings", {{"NAV_THRESHOLD", "300"}}}}, [] {
+    fetch({{"DEADZONE", 400}});
+    Config::update("PUFF_COOLDOWN_MS", 900);  // a preview nobody saves
+    Config::load();
+    CHECK(Config::NAV_THRESHOLD == 500 && Config::DEADZONE == 400, "nach abgelaufener Vorschau");
+    CHECK(reference("NAV_THRESHOLD") == 500, "Referenz nennt denselben Wert");
+  });
+  boot({{"settings", {{"DEADZONE", "500"}}}}, [] {
+    CHECK(Config::NAV_THRESHOLD == 600, "nach Neustart ohne Fernwert");
+  });
+
+  std::printf("R4 Nur im RAM angehobene Schwelle wird nicht gespeichert\n");
+  nvs = boot({}, [] {
+    fetch({{"DEADZONE", 410}});
+    CHECK(Config::NAV_THRESHOLD == 510, "Schwelle angehoben");
+    Config::update("PUFF_COOLDOWN_MS", 500);
+    CHECK(Config::save() && !g_nvs["settings"].count("NAV_THRESHOLD"), "Speichern laesst die Schwelle frei");
+    fetch({{"DEADZONE", 150}});
+    CHECK(Config::NAV_THRESHOLD == 450, "Anhebung endet mit der Deadzone");
+    fetch({{"NAV_THRESHOLD", 420}});
+    CHECK(Config::NAV_THRESHOLD == 420, "Fernwert kommt an");
+    fetch({{"DEADZONE", 410}});
+    Config::reset();
+    CHECK(Config::NAV_THRESHOLD == 510, "Mindestabstand auch nach Reset");
+  });
+  boot({{"settings", {{"NAV_THRESHOLD", "450"}}}}, [] {
+    fetch({{"DEADZONE", 410}});
+    Config::update("PUFF_COOLDOWN_MS", 500);
+    CHECK(Config::save() && g_nvs["settings"]["NAV_THRESHOLD"] == "450", "gespeicherte 450 wird nicht mit 510 ueberschrieben");
+    // Cancel on the settings page posts the displayed values back.
+    Config::update("DEADZONE", 600);
+    Config::update("DEADZONE", 410);
+    Config::update("NAV_THRESHOLD", 510);
+    CHECK(Config::save() && g_nvs["settings"]["NAV_THRESHOLD"] == "450", "auch nicht nach Verwerfen");
+  });
+
+  std::printf("R7 Referenz fuer die Einstellungsseite\n");
+  boot({}, [] {
+    fetch({{"NAV_THRESHOLD", 400}});
+    Config::update("PUFF_COOLDOWN_MS", 500);
+    CHECK(reference("NAV_THRESHOLD") == 400 && reference("PUFF_COOLDOWN_MS") == Config::DEFAULT_PUFF_COOLDOWN_MS,
+          "Fernwert bzw. Standard, die Vorschau zaehlt nicht");
+    Config::save();
+    CHECK(reference("PUFF_COOLDOWN_MS") == 500 && reference("NAV_THRESHOLD") == 400, "nach dem Speichern der lokale Wert");
+    Config::reset();
+    CHECK(reference("PUFF_COOLDOWN_MS") == Config::PUFF_COOLDOWN_MS && reference("NAV_THRESHOLD") == Config::NAV_THRESHOLD,
+          "nach Reset stimmt sie mit den aktiven Werten ueberein");
+  });
+}
 
 // A9: a failed NVS write must reach the caller, so the settings page can show it.
 int main() {
+  powerCycles();
   std::printf("A9 Speichern der Einstellungen meldet Fehler\n");
   resetFakes();
   Config::PUFF_RAW_THRESHOLD = Config::PUFF_RAW_THRESHOLD + 1000;  // differs from the default -> gets written

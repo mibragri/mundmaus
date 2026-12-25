@@ -1,4 +1,7 @@
 #include "utf8_sanitize.h"
+#include <algorithm>
+
+static const char REPLACEMENT[] = "\xEF\xBF\xBD";  // U+FFFD
 
 // Return the length of one valid sequence, or zero at an invalid byte.
 static size_t sequenceLength(const uint8_t* p, size_t remaining) {
@@ -29,9 +32,25 @@ String sanitizeUtf8(const String& in) {
             out.concat(in.c_str() + i, length);
             i += length;
         } else {
-            out += "\xEF\xBF\xBD";
+            out += REPLACEMENT;
             ++i;
         }
     }
     return out;
+}
+
+String displayName(const String& ssid) {
+    String name = sanitizeUtf8(ssid);
+    name.trim();
+    return name;
+}
+
+bool findSsid(const String& listed, const std::vector<String>& scanned, String& ssid) {
+    ssid = listed;
+    if (listed.indexOf(REPLACEMENT) < 0) return true;
+    const auto hit = std::find_if(scanned.begin(), scanned.end(),
+                                  [&](const String& raw) { return displayName(raw) == listed; });
+    if (hit == scanned.end()) return false;
+    ssid = *hit;
+    return true;
 }

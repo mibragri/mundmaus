@@ -169,10 +169,19 @@ HX710B 24-bit ADC Bit-Bang-Reader fuer MPS20N0040D-S.
 
 Bei der Arduino-Firmware ist der Sensor bereit, sobald er kalibriert ist und
 aktuelle Messwerte liefert. Fehlen beim Start Messwerte, uebernimmt er nach
-15 Sekunden fortlaufender Messungen den Ruhedruck. Nach mehr als 2 Sekunden
-ohne Messwert gilt er als ausgefallen. Solange er nicht bereit ist, bleibt der
-Pegel bei null, die Telemetrie meldet `p=na` und das Portal zeigt beim Aufruf
-einen Hinweis zur Kontrolle von Schlauch und Kabel.
+15 Sekunden fortlaufender Messungen den Druck, bei dem die meisten Messwerte
+lagen; kurzes Pusten stoert dabei nicht. Nach mehr als 2 Sekunden ohne Messwert
+gilt er als ausgefallen. Solange er nicht bereit ist, bleibt der Pegel bei null
+und das Portal zeigt einen Hinweis zur Kontrolle von Schlauch und Kabel, der von
+selbst wieder verschwindet.
+
+`/api/sensor` und die Telemetrie im Update-Abruf unterscheiden dabei drei Faelle:
+
+| Zustand | `/api/sensor` | Telemetrie |
+|---------|---------------|------------|
+| seit dem Start kein Messwert | `calibrated: false, stale: true` | `p=na&pr=0`, ohne `pb` |
+| Ruhedruck noch nicht bestimmt | `calibrated: false, stale: false` | `p=na`, `pr` ungleich 0, ohne `pb` |
+| ausgefallen | `calibrated: true, stale: true` | `p=na&pb=<letzter Ruhedruck>&pr=0` |
 
 **Limitierung:** Nur Pusten (Ueberdruck), kein Saugen. Fuer Sip-and-Puff
 waere ein Differenzdrucksensor (MPXV7002DP) noetig.
@@ -216,6 +225,11 @@ aenderbar ueber die Settings-Seite im Browser (⚙ im Portal).
 | `USE_DISPLAY` | False | ST7735 TFT ein/ausschalten |
 | `RECAL_IDLE_MS` | 10000 | Auto-Rekalibrierung nach Idle |
 
+Bei der Arduino-Firmware gilt je Parameter: lokal gespeicherter Wert, sonst der
+zuletzt empfangene Fernwert (`ota/settings.json`, auch nach einem Neustart ohne
+Internet), sonst der Default. `NAV_THRESHOLD` wird im Betrieb angehoben, solange
+es nicht mehr als 50 ueber `DEADZONE` liegt; gespeichert bleibt der eingestellte Wert.
+
 ---
 
 ## HTTP API
@@ -230,7 +244,8 @@ Beide Firmware-Varianten implementieren dieselben Endpoints.
 | `/api/wifi` | GET | WiFi-Status `{mode, ssid, ip, connected}` |
 | `/api/wifi` | POST | Credentials speichern `{ssid, password}` → Reboot |
 | `/api/scan` | POST | WLAN-Scan starten, nur gleiche Origin; Antwort `{ok, status: "scan_started"}`, Ergebnis per WebSocket |
-| `/api/settings` | GET | Aktuelle Konfig-Werte (Deadzone, Threshold, ...) |
+| `/api/sensor` | GET | Aktuelle Sensorwerte und Zustand von Drucksensor und Joystick (Arduino) |
+| `/api/settings` | GET | Konfig-Werte: `current` (aktiv), `reference` (ohne ungespeicherte Vorschau), `defaults`, `saved` (lokal gespeichert) |
 | `/api/reboot` | GET | ESP32 Neustart |
 | `/api/updates` | GET | Verfuegbare OTA-Updates `{available, games, firmware}` |
 | `/api/updates/check` | POST | Update-Check erzwingen |
@@ -250,6 +265,7 @@ Alle Nachrichten sind JSON.
 {"type": "nav",          "dir": "left|right|up|down"}
 {"type": "action",       "kind": "puff|press"}
 {"type": "puff_level",   "value": 0.0-1.0}
+{"type": "puff_status",  "ready": true}
 {"type": "wifi_status",  "mode": "station|ap", "ssid": "...", "ip": "..."}
 {"type": "wifi_networks","networks": ["SSID1", "SSID2"]}
 {"type": "config_values","deadzone": 150, "nav_threshold": 450, ...}

@@ -68,19 +68,22 @@ static String _otaTelemetry() {
         t += "&cy=" + String(joystick->centerY);
     }
     if (t.length()) t += "&";
-    if (puffSensor && puffSensor->ready()) {
+    if (!puffSensor) return t + "p=na";
+    if (puffSensor->ready()) {
         // Percent, not the bare 0.0-1.0 float: (int)getLevel() truncated every
         // reading below 1.0 to "0", so a sensor latched at 25 % looked exactly
         // like a healthy idle one. That is why the patient's dead click was
         // invisible here and only surfaced when he reported it.
         // baseline/raw/rebases make a stuck baseline diagnosable remotely.
         t += "p="    + String((int)(puffSensor->getLevel() * 100.0f));
-        t += "&pb="  + String((int)puffSensor->baseline);
-        t += "&pr="  + String((int)puffSensor->lastRaw());
-        t += "&prb=" + String((unsigned)puffSensor->rebaseCount());
     } else {
         t += "p=na";
     }
+    // Without p: pb present = worked and dropped out, only pr nonzero = still calibrating,
+    // pr=0 without pb = never answered since boot.
+    if (puffSensor->calibrated()) t += "&pb=" + String((int)puffSensor->baseline);
+    t += "&pr="  + String((int)puffSensor->lastRaw());
+    t += "&prb=" + String((unsigned)puffSensor->rebaseCount());
     return t;
 }
 
@@ -356,7 +359,6 @@ void setup() {
     // HTTP + WebSocket server
     Serial.println("\n[Server]");
     server = new MundMausServer(wifi);
-    server->hwStatus.joystick = joystickOk;
     server->setSensors(joystick, puffSensor);
     server->start();
 

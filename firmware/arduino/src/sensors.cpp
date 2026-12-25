@@ -335,12 +335,38 @@ int32_t PuffSensor::_readRawBlocking() {
     return _readRaw();
 }
 
-void PuffSensor::_adoptBaseline(int32_t raw) {
-    baseline = raw;
-    _maxRange = abs(raw) / 2;
+void PuffSensor::_adoptBaseline(int32_t level) {
+    baseline = level;
+    _maxRange = abs(level) / 2;
     if (_maxRange == 0) _maxRange = 100000;
-    _previousRaw = raw;
+    _previousRaw = level;
     _offBaselineSince = 0;
+    _calibrated = true;
+}
+
+// Majority vote over PUFF_REBASE_MS: every reading near the candidate counts for it, every other
+// one against it, and at zero the next reading becomes the candidate. Puffs are shorter than the
+// pauses between them, so the resting pressure wins. Restarting the wait at each puff instead
+// would keep the click dead for as long as the patient tries. Adopting only on a reading near
+// the candidate means that calibration never ends in the middle of a puff, whose release would
+// then count as a click.
+void PuffSensor::_trackInitialBaseline(int32_t raw, unsigned long now) {
+    if (_candidateVotes == 0) {
+        _candidate = raw;
+        _candidateVotes = 1;
+        _candidateSince = now;
+        return;
+    }
+    if (abs(raw - _candidate) >= Config::PUFF_RAW_THRESHOLD / 2) {
+        _candidateVotes--;
+        return;
+    }
+    _candidateVotes++;
+    _candidate += (raw - _candidate) / 8;  // moving average
+    if (now - _candidateSince >= Config::PUFF_REBASE_MS) {
+        _adoptBaseline(_candidate);
+        Serial.printf("  Drucksensor: erkannt, Baseline=%d\n", (int)baseline);
+    }
 }
 
 void PuffSensor::calibrateBaseline(int samples) {
@@ -373,8 +399,8 @@ void PuffSensor::poll() {
     // Between conversions DATA is high. A clocked zero, however, can mean
     // a disconnected pull-down line and breaks the initial calibration run.
     const bool expired = now - _lastRawMs > Config::PUFF_STALE_MS;
-    if (baseline == 0 && (expired || (available && raw == 0))) {
-        _offBaselineSince = 0;
+    if (!_calibrated && (expired || (available && raw == 0))) {
+        _candidateVotes = 0;
     }
     if (raw == 0) {
         // Drop the cached reading after a timeout so the bar falls to zero
@@ -390,12 +416,17 @@ void PuffSensor::poll() {
     _lastRaw = raw;
     _lastRawMs = now;
 
+    if (!_calibrated) {
+        _trackInitialBaseline(raw, now);
+        return;
+    }
+
     // Baseline tracking: slowly adapt to thermal drift.
     // Only adjust when the reading is close to baseline (no puff active).
     // Shift baseline by 1/256th of the delta per sample (~50Hz = full
     // correction in ~5 seconds for small drift).
     int32_t drift = raw - baseline;
-    if (baseline != 0 && abs(drift) < Config::PUFF_RAW_THRESHOLD / 2) {
+    if (abs(drift) < Config::PUFF_RAW_THRESHOLD / 2) {
         int32_t step = drift / 256;
         // Integer division stalls below 256 counts; nudge by one so the
         // baseline actually converges instead of parking a small offset.
@@ -412,22 +443,17 @@ void PuffSensor::poll() {
         if (_offBaselineSince == 0) {
             _offBaselineSince = now;
         } else if (now - _offBaselineSince >= Config::PUFF_REBASE_MS) {
-            const bool initial = baseline == 0;
             _adoptBaseline(raw);
-            if (initial) {
-                Serial.printf("  Drucksensor: erkannt, Baseline=%d\n", (int)baseline);
-            } else {
-                _rebaseCount++;
-                Serial.printf("  Drucksensor: Baseline neu uebernommen (%d, #%u)\n",
-                              (int)baseline, (unsigned)_rebaseCount);
-            }
+            _rebaseCount++;
+            Serial.printf("  Drucksensor: Baseline neu uebernommen (%d, #%u)\n",
+                          (int)baseline, (unsigned)_rebaseCount);
         }
     }
 }
 
 float PuffSensor::getLevel() {
     int32_t raw = _lastRaw;
-    if (baseline == 0 || raw == 0) return 0.0f;
+    if (!ready()) return 0.0f;
 
     int32_t delta = abs(raw - baseline);
     float level = (float)delta / (float)_maxRange;
@@ -448,7 +474,7 @@ bool PuffSensor::detectPuff() {
 
     int32_t delta = raw - _previousRaw;
     _previousRaw = raw;  // ALWAYS update
-    if (baseline == 0) return false;
+    if (!_calibrated) return false;
 
     bool result = false;
     if (abs(delta) > Config::PUFF_RAW_THRESHOLD) {

@@ -12,6 +12,8 @@
 #include <WiFi.h>
 #include <algorithm>
 
+static const char WLAN_NOT_IN_SCAN[] = "WLAN nicht gefunden. Bitte neu scannen und den Namen aus der Liste wählen.";
+
 // ============================================================
 // CONSTRUCTOR
 // ============================================================
@@ -34,7 +36,6 @@ MundMausServer::MundMausServer(WiFiManager& wifi)
     if (!_updateResultMutex) {
         Serial.println("  ERROR: Failed to create update result mutex!");
     }
-    hwStatus = {false, false, false};
 }
 
 // ============================================================
@@ -117,11 +118,7 @@ void MundMausServer::_cleanupOrphans() {
 void MundMausServer::_setupHttpRoutes() {
     // --- GET / --- Portal HTML
     _httpServer.on("/", HTTP_GET, [this](AsyncWebServerRequest* req) {
-        hwStatus.puff = _puffSensor && _puffSensor->ready();
-        PortalHwStatus hw;
-        hw.joystick = hwStatus.joystick;
-        hw.puff     = hwStatus.puff;
-        String html = generatePortal(_wifi, hw);
+        String html = generatePortal(_wifi);
         req->send(200, "text/html; charset=utf-8", html);
     });
 
@@ -144,26 +141,28 @@ void MundMausServer::_setupHttpRoutes() {
     // when nobody is in front of the device.
     _httpServer.on("/api/sensor", HTTP_GET, [this](AsyncWebServerRequest* req) {
         JsonDocument doc;
-        if (_puffSensor && _puffSensor->ready()) {
-            int32_t raw      = _puffSensor->lastRaw();
-            int32_t baseline = _puffSensor->baseline;
-            int32_t delta    = raw - baseline;
-            int32_t thresh   = _puffSensor->rawThreshold();
-            doc["puff"]["raw"]            = raw;
-            doc["puff"]["baseline"]       = baseline;
-            doc["puff"]["delta"]          = delta;
-            doc["puff"]["threshold"]      = thresh;
-            doc["puff"]["over_threshold"] = (delta > thresh) || (-delta > thresh);
-            doc["puff"]["level"]          = _puffSensor->getLevel();
-            // Health flags for remote diagnosis (the accessors existed but were
-            // never surfaced): stale = no sample (cable/power lost), off_baseline
-            // = sitting outside the tracking window, rebases = how often the
-            // baseline had to be re-adopted after a sustained drift. This is what
-            // lets us tell a dead click from a healthy idle sensor without a
-            // site visit — the failure that took the patient's device out once.
+        if (_puffSensor) {
+            // Health flags for remote diagnosis, reported in every state:
+            //   calibrated=false, stale=true   never answered since boot
+            //   calibrated=false, stale=false  delivers readings, resting pressure not settled yet
+            //   calibrated=true,  stale=true   worked, then dropped out (cable or power lost)
+            // off_baseline = sitting outside the tracking window, rebases = how often the
+            // baseline had to be re-adopted after a sustained drift.
+            const bool ready = _puffSensor->ready();
+            doc["puff"]["ready"]          = ready;
+            doc["puff"]["calibrated"]     = _puffSensor->calibrated();
             doc["puff"]["stale"]          = _puffSensor->stale();
+            doc["puff"]["raw"]            = _puffSensor->lastRaw();
+            doc["puff"]["threshold"]      = _puffSensor->rawThreshold();
+            doc["puff"]["level"]          = _puffSensor->getLevel();
             doc["puff"]["off_baseline"]   = _puffSensor->offBaseline();
             doc["puff"]["rebases"]        = _puffSensor->rebaseCount();
+            if (_puffSensor->calibrated()) doc["puff"]["baseline"] = _puffSensor->baseline;
+            if (ready) {
+                const int32_t delta = _puffSensor->lastRaw() - _puffSensor->baseline;
+                doc["puff"]["delta"]          = delta;
+                doc["puff"]["over_threshold"] = abs(delta) > _puffSensor->rawThreshold();
+            }
         } else {
             doc["puff"]["error"] = "no puff sensor";
         }
@@ -364,7 +363,15 @@ void MundMausServer::_setupHttpRoutes() {
                 // BLOCKER 2: surface NVS write errors to the caller. A silent
                 // failure here would reboot into unconfigured AP mode and the
                 // user would assume success.
-                if (!_wifi.saveCredentials(String(ssid), String(pw))) {
+                String realSsid;
+                if (!_wifi.resolveSsid(ssid, realSsid)) {
+                    JsonDocument doc;
+                    doc["ok"]    = false;
+                    doc["error"] = WLAN_NOT_IN_SCAN;
+                    _sendJson(req, 400, doc);
+                    return;
+                }
+                if (!_wifi.saveCredentials(realSsid, String(pw))) {
                     JsonDocument doc;
                     doc["ok"]    = false;
                     doc["error"] = "NVS Schreibfehler";
@@ -447,6 +454,10 @@ void MundMausServer::_setupHttpRoutes() {
         for (JsonPair kv : savDoc.as<JsonObject>()) {
             saved[kv.key()] = kv.value();
         }
+
+        JsonDocument refDoc;
+        Config::getReference(refDoc);
+        doc["reference"] = refDoc;
 
         _sendJson200(req, doc);
     });
@@ -753,6 +764,8 @@ void MundMausServer::_onWsEvent(AsyncWebSocket* server, AsyncWebSocketClient* cl
         serializeJson(updDoc, updBuf);
         client->text(updBuf);
 
+        client->text(_puffStatusJson(_puffSensor && _puffSensor->ready()));
+
     } else if (type == WS_EVT_DISCONNECT) {
         Serial.printf("  WS client #%lu disconnected\n", (unsigned long)client->id());
         // Stop debug stream if the requesting client disconnected
@@ -789,11 +802,13 @@ void MundMausServer::_handleWsMessage(AsyncWebSocketClient* client, JsonDocument
 
         // BLOCKER 2: Don't schedule a reboot on NVS failure — emit an
         // error status instead so the portal can surface the problem.
-        if (!_wifi.saveCredentials(String(ssid), String(pw))) {
+        String realSsid;
+        const bool known = _wifi.resolveSsid(ssid, realSsid);
+        if (!known || !_wifi.saveCredentials(realSsid, String(pw))) {
             JsonDocument resp;
             resp["type"]    = "wifi_status";
             resp["status"]  = "error";
-            resp["error"]   = "NVS Schreibfehler";
+            resp["error"]   = known ? "NVS Schreibfehler" : WLAN_NOT_IN_SCAN;
             resp["message"] = "WLAN-Speichern fehlgeschlagen";
             String buf;
             serializeJson(resp, buf);
@@ -878,6 +893,10 @@ void MundMausServer::_handleWsMessage(AsyncWebSocketClient* client, JsonDocument
         resp["defaults"] = defDoc;
 
         resp["saved"] = JsonObject();
+
+        JsonDocument refDoc;
+        Config::getReference(refDoc);
+        resp["reference"] = refDoc;
 
         String buf;
         serializeJson(resp, buf);
@@ -968,12 +987,23 @@ void MundMausServer::sendPuffLevel(float value) {
     xQueueSend(_sensorQueue, &ev, 0);
 }
 
+String MundMausServer::_puffStatusJson(bool ready) {
+    return ready ? "{\"type\":\"puff_status\",\"ready\":true}" : "{\"type\":\"puff_status\",\"ready\":false}";
+}
+
 // I1: Drain queue and broadcast via WS (runs on loop() task, Core 1).
 // The library locks the client list that these broadcasts and cleanupClients()
 // walk (AsyncWebSocket::_lock in the pinned esp32async/ESPAsyncWebServer 3.10.3),
 // so any task may broadcast.
 void MundMausServer::processSensorQueue() {
     _ws.cleanupClients();  // prune stale/disconnected WebSocket clients
+
+    // Compared here instead of queued by the sensor task: a full queue would lose the change.
+    const bool puffReady = _puffSensor && _puffSensor->ready();
+    if (puffReady != _puffReadySent) {
+        _puffReadySent = puffReady;
+        _broadcastText(_puffStatusJson(puffReady));
+    }
 
     SensorEvent ev;
     while (xQueueReceive(_sensorQueue, &ev, 0) == pdTRUE) {

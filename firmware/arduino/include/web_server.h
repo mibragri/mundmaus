@@ -103,13 +103,6 @@ public:
     volatile bool debugJoystick = false;
     volatile uint32_t debugJoystickClientId = 0;
 
-    /// Hardware status (puff is sampled when serving the portal)
-    struct HwStatus {
-        bool joystick = false;
-        bool puff     = false;
-        bool display  = false;
-    } hwStatus;
-
 private:
     AsyncWebServer _httpServer;
     AsyncWebServer _wsHttpServer;   // HTTP server on port 81 for WS upgrade
@@ -127,6 +120,7 @@ private:
     // Sensor pointers (owned by main, nullable)
     CalibratedJoystick* _joystick = nullptr;
     PuffSensor*         _puffSensor = nullptr;
+    bool _puffReadySent = false;  // last state broadcast as puff_status
 
     // Cached OTA check result.
     // P1-2: Written by the periodic check task (Core 1) and the OTA install
@@ -155,6 +149,9 @@ private:
     // Broadcast to all WS clients through one shared, ref-counted buffer.
     // Callable from any task: the library locks its client list (ESPAsyncWebServer >= 3.10.3).
     void _broadcastText(const String& msg);
+
+    /// {"type":"puff_status","ready":...}: drives the portal's cable warning.
+    static String _puffStatusJson(bool ready);
 
     // Build JSON for update status (shared by HTTP + WS)
     void _buildUpdateJson(JsonDocument& doc);

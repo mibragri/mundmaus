@@ -127,7 +127,7 @@ extern const Range RANGES[NUM_CONFIGURABLE];
 // FUNCTIONS
 // ============================================================
 
-/// Load local NVS overrides over the latest remote values and defaults.
+/// Load local NVS overrides over the last remote values (also kept in NVS) and defaults.
 void load();
 
 /// Save local differences from remote/default values. false if NVS could not be opened or a write
@@ -150,7 +150,11 @@ void getDefaults(JsonDocument& doc);
 /// Populate JsonDocument with only NVS-persisted local values
 void getSaved(JsonDocument& doc);
 
-/// Remember remote settings in RAM. Only keys without an NVS override go live.
+/// Populate JsonDocument with the values load() would put in effect: what the device runs
+/// when nothing is previewed. The settings page compares against these to show "unsaved".
+void getReference(JsonDocument& doc);
+
+/// Remember remote settings, also across a reboot. Only keys without a local override go live.
 /// Returns number of keys applied.
 int applyRemote(const JsonDocument& remote);
 

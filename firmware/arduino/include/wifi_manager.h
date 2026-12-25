@@ -38,6 +38,9 @@ public:
     /// Scan for visible networks. Returns UTF-8 display names sorted by RSSI, deduplicated.
     std::vector<String> scanNetworks();
 
+    /// SSID to save for a name picked from the last scan (see findSsid). False if unknown.
+    bool resolveSsid(const String& listed, String& ssid);
+
     /// UTF-8 snapshot of the saved SSID for JSON responses only.
     String displaySsid();
 
@@ -80,6 +83,10 @@ private:
     // `ssid = trimmed` frees the String buffer while another task may still
     // hold a pointer from ssid.c_str(), causing use-after-free.
     SemaphoreHandle_t _credMutex = nullptr;
+
+    /// SSIDs of the last scan as broadcast by the router, strongest first. Under _credMutex:
+    /// written by the scan task, read by the AsyncTCP handlers.
+    std::vector<String> _scannedSsids;
 
     /// Serialises WiFi.scanNetworks()/scanDelete(). The driver keeps ONE global
     /// result buffer, so two overlapping scans corrupt each other: the second

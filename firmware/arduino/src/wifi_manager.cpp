@@ -622,10 +622,9 @@ std::vector<String> WiFiManager::scanNetworks() {
     std::vector<Entry> entries;
 
     for (int i = 0; i < n; i++) {
-        String name = sanitizeUtf8(WiFi.SSID(i));
-        name.trim();
-        if (name.length() == 0) continue;
-        entries.push_back({WiFi.RSSI(i), name});
+        const String raw = WiFi.SSID(i);
+        if (displayName(raw).length() == 0) continue;
+        entries.push_back({WiFi.RSSI(i), raw});
     }
 
     // Sort by RSSI descending (strongest first)
@@ -634,10 +633,13 @@ std::vector<String> WiFiManager::scanNetworks() {
 
     // Deduplicate
     std::vector<String> result;
+    std::vector<String> ssids;
     for (const auto& e : entries) {
-        const bool seen = std::find(result.begin(), result.end(), e.ssid) != result.end();
+        const String name = displayName(e.ssid);
+        const bool seen = std::find(result.begin(), result.end(), name) != result.end();
         if (!seen) {
-            result.push_back(e.ssid);
+            result.push_back(name);
+            ssids.push_back(e.ssid);
             if (result.size() >= 15) break;
         }
     }
@@ -645,7 +647,19 @@ std::vector<String> WiFiManager::scanNetworks() {
     if (n >= 0) WiFi.scanDelete();
     if (_scanMutex) xSemaphoreGive(_scanMutex);
 
+    xSemaphoreTake(_credMutex, portMAX_DELAY);
+    _scannedSsids.swap(ssids);
+    xSemaphoreGive(_credMutex);
+
     return result;
+}
+
+bool WiFiManager::resolveSsid(const String& listed, String& ssid) {
+    _ensureMutex();
+    xSemaphoreTake(_credMutex, portMAX_DELAY);
+    const bool found = findSsid(listed, _scannedSsids, ssid);
+    xSemaphoreGive(_credMutex);
+    return found;
 }
 
 // ============================================================

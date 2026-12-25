@@ -60,10 +60,95 @@ static void interrupted() {
   for (unsigned long t = 0; t < Config::PUFF_REBASE_MS; t += 100) {
     delay(100);
     const bool last = t + 100 == Config::PUFF_REBASE_MS;
-    if (sample(sensor, last ? -REST : REST) || (!last && sensor.ready())) quiet = false;
+    if (sample(sensor, last ? -REST : REST) || sensor.ready()) quiet = false;
   }
-  CHECK(quiet && sensor.ready() && sensor.baseline == -REST,
-        "auch ein grosser Sprung bei der Uebernahme erzeugt keinen Klick");
+  CHECK(quiet, "ein Ausreisser am Ende der Wartezeit wird weder Ruhedruck noch Klick");
+  delay(100);
+  CHECK(!sample(sensor, REST) && sensor.ready() && sensor.baseline == REST, "der naechste Ruhewert schliesst ab");
+}
+
+// Feeds 10 samples per second. Returns true if any of them clicked.
+static bool hold(PuffSensor& sensor, int32_t raw, unsigned long ms) {
+  bool clicked = false;
+  for (unsigned long t = 0; t < ms; t += 100) {
+    if (sample(sensor, raw)) clicked = true;
+    delay(100);
+  }
+  return clicked;
+}
+
+static void puffingWhileCalibrating() {
+  std::printf("R2 Patient pustet waehrend der ersten Kalibrierung\n");
+  const int32_t puff = REST + 2 * Config::PUFF_RAW_THRESHOLD;
+  for (const bool startsWithPuff : {false, true}) {
+    resetFakes();
+    PuffSensor sensor(HX_DATA, HX_CLK);
+    bool clicked = startsWithPuff && hold(sensor, puff, 1000);
+    // One second of puffing in every four, and still puffing when the 15 s end.
+    for (int i = 0; i < 3; ++i) clicked |= hold(sensor, REST, 3000) | hold(sensor, puff, 1000);
+    clicked |= hold(sensor, REST, 2000) | hold(sensor, puff, 2000);
+    CHECK(!clicked && !sensor.ready(), "kein Klick und keine Uebernahme mitten im Pusten");
+    clicked = hold(sensor, REST, 2500);
+    CHECK(!clicked, "Loslassen loest keinen Klick aus");
+    CHECK(sensor.ready() && sensor.baseline == REST, "trotz Pusten bereit, mit dem Ruhedruck");
+    CHECK(sample(sensor, puff), "der naechste Puster klickt");
+  }
+}
+
+static void levelMovesWhileCalibrating() {
+  std::printf("R2 Ruhedruck verschiebt sich waehrend der ersten Kalibrierung\n");
+  resetFakes();
+  PuffSensor sensor(HX_DATA, HX_CLK);
+  hold(sensor, REST, 10000);
+  CHECK(!hold(sensor, -REST, 26000), "kein Klick");
+  CHECK(sensor.ready() && sensor.baseline == -REST, "der neue Ruhedruck setzt sich durch");
+}
+
+static void noisyRest() {
+  std::printf("R2 Rauschen wird gemittelt\n");
+  resetFakes();
+  PuffSensor sensor(HX_DATA, HX_CLK);
+  for (int i = 0; i <= 150; ++i) {
+    sample(sensor, REST + (i % 2 ? 8000 : -8000));
+    delay(100);
+  }
+  CHECK(sensor.ready() && abs(sensor.baseline - REST) < 2000, "Ruhedruck liegt in der Mitte, nicht auf einem Einzelwert");
+}
+
+static void restNearZero() {
+  std::printf("R1 Ruhedruck driftet durch null\n");
+  resetFakes();
+  for (int i = 0; i < 30; ++i) queueHxSample(100);
+  PuffSensor sensor(HX_DATA, HX_CLK);
+  bool alwaysReady = true, sawZero = false, clicksAtZero = false;
+  for (int i = 0; i < 250; ++i) {
+    delay(100);
+    sample(sensor, -100);
+    if (!sensor.ready()) alwaysReady = false;
+    if (sensor.baseline == 0 && !sawZero) {
+      sawZero = true;
+      delay(100);
+      clicksAtZero = sample(sensor, 2 * Config::PUFF_RAW_THRESHOLD);
+    }
+  }
+  CHECK(sawZero && alwaysReady, "bleibt bereit, auch wenn die Baseline genau 0 ist");
+  CHECK(clicksAtZero, "Pusten klickt auch bei Baseline 0");
+  CHECK(sensor.baseline == -100, "Driftnachfuehrung laeuft ueber die Null hinweg");
+}
+
+static void diagnosis() {
+  std::printf("R9 Diagnose unterscheidet nie erkannt, Kalibrierung und Ausfall\n");
+  resetFakes();
+  PuffSensor sensor(HX_DATA, HX_CLK);
+  CHECK(!sensor.calibrated() && sensor.stale(), "nie erkannt");
+  hold(sensor, REST, 1000);
+  CHECK(!sensor.calibrated() && !sensor.stale() && !sensor.ready(), "kalibriert noch");
+  hold(sensor, REST, 15000);
+  CHECK(sensor.calibrated() && sensor.ready(), "bereit");
+  delay(Config::PUFF_STALE_MS + 1);
+  sensor.poll();
+  CHECK(sensor.calibrated() && sensor.stale() && !sensor.ready() && sensor.baseline == REST,
+        "ausgefallen, letzter Ruhedruck bleibt lesbar");
 }
 
 static void bootAndStale() {
@@ -91,6 +176,11 @@ int main() {
   recovery();
   interrupted();
   bootAndStale();
+  puffingWhileCalibrating();
+  levelMovesWhileCalibrating();
+  noisyRest();
+  restNearZero();
+  diagnosis();
   std::printf("%s: %d Fehler\n", failures() ? "ROT" : "GRUEN", failures());
   return failures() ? 1 : 0;
 }

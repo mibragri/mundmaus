@@ -1,6 +1,7 @@
 #include "utf8_sanitize.h"
 #include "fakes.h"
 #include <random>
+#include <vector>
 
 static std::string clean(const std::string& bytes) {
   const String out = sanitizeUtf8(String(bytes.data(), bytes.size()));
@@ -73,6 +74,17 @@ int main() {
   }
   CHECK(allValid, "2000 Ausgaben sind gueltiges UTF-8");
   CHECK(unchanged, "alle gueltigen Eingaben bleiben unveraendert");
+  std::printf("R8 Angezeigter Name fuehrt zurueck zum echten WLAN\n");
+  const std::vector<String> scanned = {"Heimnetz", "M\xFCller", "Caf\xE9 "};
+  String raw;
+  CHECK(findSsid("Heimnetz", scanned, raw) && raw == "Heimnetz", "gueltiger Name");
+  CHECK(findSsid("Verstecktes WLAN", scanned, raw) && raw == "Verstecktes WLAN", "gueltiger Name ohne Scan");
+  CHECK(findSsid(displayName("M\xFCller"), scanned, raw) && raw == "M\xFCller", "Latin-1-Name");
+  CHECK(findSsid(displayName("Caf\xE9 "), scanned, raw) && raw == "Caf\xE9 ", "Leerzeichen am Ende");
+  CHECK(!findSsid(displayName("M\xFCller"), {}, raw), "ersetzter Name ohne Scan wird abgelehnt");
+  const std::vector<String> genuine = {"a\xEF\xBF\xBD"};
+  CHECK(findSsid("a\xEF\xBF\xBD", genuine, raw) && raw == genuine[0], "echtes U+FFFD im Namen");
+
   std::printf("%s: %d Fehler\n", failures() ? "ROT" : "GRUEN", failures());
   return failures() ? 1 : 0;
 }

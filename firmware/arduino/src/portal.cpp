@@ -49,6 +49,13 @@ max-width:calc(100vw - 12em);white-space:nowrap;overflow:hidden;text-overflow:el
 
 // Settings gear + version — assembled dynamically in generatePortal()
 
+// Shown by the script on a puff_status message, which arrives on every connect and every change.
+static const char PORTAL_PUFF_ALERT[] PROGMEM = R"==(<div id="puff-alert" role="alert"
+style="display:none;max-width:800px;padding:1em;margin-bottom:1em;background:#FFD700;color:#000;
+font-size:1.4em;font-weight:700;line-height:1.4;border-radius:12px">Pusten wird gerade nicht erkannt.
+Bitte prüfen, ob Schlauch und Kabel am Drucksensor fest sitzen – danach geht es von selbst wieder,
+ohne Neustart.</div>)==";
+
 static const char PORTAL_UPDATE_SECTION[] PROGMEM =
     R"==(<div class="health-alert" id="health-alert"></div>)=="
     R"==(<button class="upd-btn" id="upd-btn" onclick="startUpdate()">&#128260; Aktualisieren</button>)=="
@@ -88,6 +95,7 @@ function connectWS(){
   ws.onmessage=function(e){
     var d=JSON.parse(e.data);
     if(d.type==='update_status') showUpd(d);
+    else if(d.type==='puff_status') document.getElementById('puff-alert').style.display=d.ready?'none':'block';
     else if(d.type==='update_progress'){
       _updating=true;
       document.getElementById('upd-btn').style.display='none';
@@ -253,7 +261,7 @@ static void discoverGames(std::vector<GameEntry>& out) {
 // GENERATE PORTAL
 // ============================================================
 
-String generatePortal(WiFiManager& wifi, const PortalHwStatus& hw) {
+String generatePortal(WiFiManager& wifi) {
     (void)wifi;
 
     // Discover games from LittleFS
@@ -273,12 +281,7 @@ String generatePortal(WiFiManager& wifi, const PortalHwStatus& hw) {
 
     // Head + title
     html += FPSTR(PORTAL_HEAD);
-    if (!hw.puff) {
-        html += F("<div role=\"alert\" style=\"max-width:800px;padding:1em;margin-bottom:1em;"
-                  "background:#FFD700;color:#000;font-size:1.4em;font-weight:700;line-height:1.4;"
-                  "border-radius:12px\">Pusten wird gerade nicht erkannt. Bitte prüfen, ob Schlauch "
-                  "und Kabel am Drucksensor fest sitzen – danach geht es von selbst wieder, ohne Neustart.</div>");
-    }
+    html += FPSTR(PORTAL_PUFF_ALERT);
 
     // Update section (hidden by default, shown by JS if updates available)
     // Placed ABOVE the game grid so it's the first thing the user sees

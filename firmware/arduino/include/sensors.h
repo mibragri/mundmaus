@@ -86,16 +86,19 @@ public:
 
     /// True while the reading sits beyond the tracking window but has not yet
     /// been held long enough to count as drift.
-    bool offBaseline() const { return baseline != 0 && _offBaselineSince != 0; }
+    bool offBaseline() const { return _calibrated && _offBaselineSince != 0; }
 
     /// No usable sample: the sensor has never reported, or has stopped.
     /// lastRaw() reads 0 in this state, which is what the health snapshot shows.
     bool stale() const { return _lastRaw == 0; }
 
-    /// A working sensor needs both a baseline and a recent reading.
-    bool ready() const { return baseline != 0 && !stale(); }
+    /// The resting pressure has been measured since boot. Any value, including 0, can be one.
+    bool calibrated() const { return _calibrated; }
 
-    int32_t baseline;
+    /// A working sensor needs both a baseline and a recent reading.
+    bool ready() const { return _calibrated && !stale(); }
+
+    int32_t baseline;  // valid once calibrated()
 
 private:
     int _dataPin, _clkPin;
@@ -103,11 +106,21 @@ private:
     unsigned long _lastPuffTime;
     int32_t _previousRaw;
     int32_t _lastRaw;
-    unsigned long _offBaselineSince;  // start of initial calibration or sustained drift, 0 if idle
+    unsigned long _offBaselineSince;  // start of sustained drift, 0 if idle
     uint32_t _rebaseCount;
     unsigned long _lastRawMs;         // when _lastRaw was last refreshed
 
-    void _adoptBaseline(int32_t raw);
+    bool _calibrated = false;
+
+    // First calibration of a sensor that delivered nothing at boot (_trackInitialBaseline).
+    int32_t _candidate = 0;             // level most readings agree on so far
+    unsigned int _candidateVotes = 0;   // readings for it minus readings against it, 0 = no run
+    unsigned long _candidateSince = 0;
+
+    void _adoptBaseline(int32_t level);
+
+    /// Find the resting pressure although the patient may be puffing meanwhile.
+    void _trackInitialBaseline(int32_t raw, unsigned long now);
 
     /// Clock out one sample after DATA goes LOW.
     int32_t _readRaw();

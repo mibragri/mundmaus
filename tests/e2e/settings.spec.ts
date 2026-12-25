@@ -193,4 +193,44 @@ test.describe('Settings page — values come from the device', () => {
 
     expect(posted).toEqual([]);
   });
+
+  // The operator tunes some values from afar. They are neither factory defaults nor stored on the device.
+  test('values set from afar do not count as unsaved, neither on load nor after a reset', async ({ page }) => {
+    const remote = { ...FACTORY, NAV_THRESHOLD: 400 };
+    const full = { current: remote, saved: {}, defaults: FACTORY, reference: remote };
+    await page.route('**/api/settings', route => route.fulfill({ json: full }));
+    await page.routeWebSocket(/:81\/?$/, ws => {
+      ws.send(JSON.stringify({ type: 'wifi_status', connected: true }));
+      ws.onMessage(raw => {
+        const type = JSON.parse(String(raw)).type;
+        if (type === 'hb') ws.send('{"type":"hb"}');
+        if (type === 'config_reset') ws.send(JSON.stringify({ type: 'config_values', ...full }));
+      });
+    });
+    page.on('dialog', dialog => dialog.accept());
+    await gotoGame(page, 'settings');
+    await expect(page.locator('#exp-NAV_THRESHOLD')).toHaveValue('400');
+    await expect(page.locator('#ws-status')).toHaveClass(/connected/);
+    const badge = page.locator('#unsaved-badge');
+    await expect(badge).not.toHaveClass(/visible/);
+
+    await page.locator('#slider-puff').press('ArrowLeft');
+    await expect(badge).toHaveClass(/visible/);
+    await page.locator('#btn-reset').click();
+    await expect(page.locator('#toast')).toContainText('Zurückgesetzt');
+    await expect(badge).not.toHaveClass(/visible/);
+  });
+
+  test('with firmware that sends no reference, stored values still count over the defaults', async ({ page }) => {
+    const current = { ...FACTORY, PUFF_RAW_THRESHOLD: 40000 };
+    await page.route('**/api/settings', route =>
+      route.fulfill({ json: { current, saved: { PUFF_RAW_THRESHOLD: 40000 }, defaults: FACTORY } }));
+    await gotoGame(page, 'settings');
+    await expect(page.locator('#exp-PUFF_RAW_THRESHOLD')).toHaveValue('40000');
+    const badge = page.locator('#unsaved-badge');
+    await expect(badge).not.toHaveClass(/visible/);
+
+    await page.locator('#slider-joy').press('ArrowLeft');  // a key that is not among the stored ones
+    await expect(badge).toHaveClass(/visible/);
+  });
 });

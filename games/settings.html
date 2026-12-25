@@ -537,11 +537,9 @@ const $valSpeed = document.getElementById('val-speed');
 
 // ── Config state ─────────────────────────────────────────
 // "current" = what the ESP32 is running right now (may be unsaved preview)
-// "saved"   = what was last persisted to flash
-// "defaults"= factory defaults
+// "reference" = what the device runs when nothing is unsaved (local, else remote, else factory)
 let configCurrent = {};
-let configSaved = {};
-let configDefaults = {};
+let configReference = {};
 // What this visit loaded from the device (null until it answers) and the keys changed since.
 // Cancel takes back exactly those keys to exactly those values, so it never writes a value
 // the page did not get from the device.
@@ -666,13 +664,16 @@ function applyFullConfig(cfg) {
 
 // ── Unsaved changes detection ────────────────────────────
 
+// Firmware up to 4.2.18 sends no "reference"; games and this page can arrive before a new firmware.
+function referenceFrom(msg) {
+  return msg.reference || Object.assign({}, msg.defaults, msg.saved);
+}
+
 function checkUnsaved() {
-  // Compare current against saved (or defaults if nothing saved)
-  const reference = Object.keys(configSaved).length > 0 ? configSaved : configDefaults;
   let dirty = false;
   for (const key of Object.keys(EXPERT_FIELDS)) {
     const cur = configCurrent[key];
-    const ref = reference[key];
+    const ref = configReference[key];
     if (cur !== undefined && ref !== undefined && cur !== ref) {
       dirty = true;
       break;
@@ -831,7 +832,7 @@ function wsSend(obj) {
 function onDeviceMessage(msg) {
   if (msg.type === 'config_saved') {
     if (msg.ok) {
-      configSaved = Object.assign({}, configCurrent);
+      configReference = Object.assign({}, configCurrent);
       configLoaded = Object.assign({}, configCurrent);  // saved: nothing left for Cancel
       changedKeys.clear();
       checkUnsaved();
@@ -840,12 +841,11 @@ function onDeviceMessage(msg) {
       showToast('✗ Fehler / Error', 'error');
     }
   } else if (msg.type === 'config_values') {
-    // After a reset the device sends its full set (current, defaults, saved),
+    // After a reset the device sends its full set (current, defaults, saved, reference),
     // after every POST /api/settings/preview only "current".
     if (msg.current) configCurrent = msg.current;
     if (msg.defaults) {
-      configDefaults = msg.defaults;
-      configSaved = msg.saved || {};
+      configReference = referenceFrom(msg);
       configLoaded = Object.assign({}, configCurrent);
       changedKeys.clear();
       setLocked(false);
@@ -901,8 +901,7 @@ async function loadSettings() {
     if (!data.current) throw new Error('no current values');
     if (configLoaded) return;  // a reset already brought the device's full set
 
-    configDefaults = data.defaults || {};
-    configSaved = data.saved || {};
+    configReference = referenceFrom(data);
     configLoaded = Object.assign({}, data.current);
     applyFullConfig(data.current);
     setLocked(false);
