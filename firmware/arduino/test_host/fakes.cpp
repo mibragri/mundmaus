@@ -21,6 +21,7 @@ std::map<std::string, std::pair<int, std::string>> g_http;
 std::atomic<int> g_httpFailNext{0};
 std::atomic<bool> g_httpCertFails{false};
 std::atomic<bool> g_httpSawQuery{false};
+std::atomic<bool> g_httpSawChipId{false};
 std::atomic<int> g_httpGetMs{0};
 std::atomic<int> g_httpGets{0}, g_httpOpen{0}, g_httpMaxOpen{0};
 bool g_sigOk = false;
@@ -147,7 +148,7 @@ void resetFakes() {
   hxSamples.clear();
   hxPulse = 0;
   g_nvs.clear(); g_nvsWritesFail = false; g_files.clear(); g_fileData.clear(); g_updateEnded = false; g_http.clear();
-  g_httpFailNext = 0; g_httpCertFails = false; g_httpSawQuery = false; g_httpGetMs = 0; g_httpGets = 0; g_httpOpen = 0; g_httpMaxOpen = 0;
+  g_httpFailNext = 0; g_httpCertFails = false; g_httpSawQuery = false; g_httpSawChipId = false; g_httpGetMs = 0; g_httpGets = 0; g_httpOpen = 0; g_httpMaxOpen = 0;
   g_sigOk = false;
   g_running = &g_ota1; g_state.clear(); g_bootSet = nullptr; g_resetReason = ESP_RST_POWERON;
 }

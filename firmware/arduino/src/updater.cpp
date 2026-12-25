@@ -154,15 +154,6 @@ void saveVersions() {
 // HTTPS HELPERS
 // ============================================================
 
-/// Get chip ID as hex string (last 3 bytes of MAC).
-static String _chipId() {
-    uint64_t mac = ESP.getEfuseMac();
-    char buf[7];
-    snprintf(buf, sizeof(buf), "%02X%02X%02X",
-             (uint8_t)(mac >> 24), (uint8_t)(mac >> 32), (uint8_t)(mac >> 40));
-    return String(buf);
-}
-
 /// mbedTLS rejects a certificate whose notBefore is still in the future, and
 /// the clock is 1970 until SNTP arrives. startNtp() does not wait. One wait
 /// per boot is enough: the ota tasks are not on the WDT, and a later call
@@ -181,8 +172,9 @@ static void _waitForClock() {
     }
 }
 
+// Names the firmware version, nothing that tells one device from another.
 static void _identify(HTTPClient& http) {
-    http.setUserAgent("MundMaus/" MUNDMAUS_VERSION " (ESP32; " + _chipId() + ")");
+    http.setUserAgent("MundMaus/" MUNDMAUS_VERSION " (ESP32)");
     if (strlen(Config::OTA_AUTH) > 0) {
         String auth = "Basic ";
         auth += Config::OTA_AUTH;
@@ -198,7 +190,7 @@ static String _otaBase() {
 #endif
 }
 
-/// Configure HTTPClient for OTA server with device identification.
+/// Configure HTTPClient for the OTA server.
 static bool _beginHttps(HTTPClient& http, const String& url) {
     _waitForClock();
     http.setConnectTimeout(8000);

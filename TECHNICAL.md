@@ -366,8 +366,8 @@ Signaturen (`<datei>.sig`). Das Portal zeigt verfuegbare Updates an — der User
    `~/data/mundmaus/ota-soll.json`, als Soll fuer eine Pruefung von aussen; solange
    `ota-soll.laeuft` daneben liegt, aendern sich die Dateien gerade (oder der Deploy brach ab)
 5. Das Geraet prueft beim naechsten Boot und danach alle 3 Stunden. Dabei nennt es
-   Firmware-Version und Geraetenummer (User-Agent). Bis 4.2.18 haengte es ausserdem
-   Sensorwerte an die Adresse des Manifests an
+   nur seine Firmware-Version (User-Agent). Bis 4.2.18 nannte es auch eine Geraetenummer
+   und haengte Sensorwerte an die Adresse des Manifests an
 
 **Basic-Auth-Zugangsdaten** liegen je Variante woanders: Arduino als Build-Flag
 `OTA_AUTH_B64`, MicroPython in `ota_auth.py` (gitignored, nicht im Repo). Die

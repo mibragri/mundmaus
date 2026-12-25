@@ -226,6 +226,7 @@ static void t2dccManifest() {
   r = Updater::checkManifest();
   CHECK(!r.offline && r.verified, "Kontrolle: signiert und per Zertifikat -> geladen und bestaetigt");
   CHECK(!g_httpSawQuery, "der Abruf haengt nichts an die Adresse an, auch keine Sensorwerte");
+  CHECK(!g_httpSawChipId, "der Abruf nennt keine Geraetenummer");
 }
 
 static void t2dccEntries() {
