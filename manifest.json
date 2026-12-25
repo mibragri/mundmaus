@@ -14,12 +14,12 @@
       "file_size": 1461
     },
     "firmware.bin": {
-      "version": 4218,
+      "version": 4214,
       "firmware": true,
-      "sha256": "e3f78d10669dc0b64d651c2a7fa46bc046f5e00b7069c212abb49e383c47c1e3",
-      "size": 1350192,
-      "file_sha256": "e3f78d10669dc0b64d651c2a7fa46bc046f5e00b7069c212abb49e383c47c1e3",
-      "file_size": 1350192
+      "sha256": "cf6f9ba4c71dc8a46e4200c5e74b5530900e8bad64b013bcae326705b2b3cf88",
+      "size": 1346400,
+      "file_sha256": "cf6f9ba4c71dc8a46e4200c5e74b5530900e8bad64b013bcae326705b2b3cf88",
+      "file_size": 1346400
     },
     "www/chess.html.gz": {
       "version": 32,
