@@ -228,8 +228,7 @@ static bool _beginHttps(HTTPClient& http, const String& url) {
 }
 
 // The unchecked connection. HTTPClient::begin(url) on https calls setInsecure().
-// Used after the certificate check failed, and for the .sig files, which carry
-// their own proof.
+// Used after the certificate check failed.
 static bool _beginInsecure(HTTPClient& http, const String& url) {
     http.setConnectTimeout(8000);
     http.setTimeout(15000);
@@ -289,13 +288,17 @@ static bool _readBody(HTTPClient& http, int maxBytes, String& out) {
     return (int)out.length() == size;
 }
 
-static bool _signatureMatches(const String& url, const uint8_t* msg, size_t len) {
-    HTTPClient sigHttp;
-    if (!_beginInsecure(sigHttp, _sigUrl(url))) return false;
-    const int code = sigHttp.GET();
+// Fetches the .sig over the connection that brought the payload. HTTPClient::end() keeps a
+// connection open for reuse, so a second client here meant two TLS sessions at once. That left
+// about 5 KB of heap, and for those seconds the web server could not build a page.
+static bool _signatureMatches(HTTPClient& http, bool insecure, const String& url, const uint8_t* msg, size_t len) {
+    const String sigUrl = _sigUrl(url);
+    int code = -1;
+    if (!insecure) code = _openGet(http, sigUrl, insecure);
+    else if (_beginInsecure(http, sigUrl)) code = http.GET();
     String sig;
-    const bool read = code == 200 && _readBody(sigHttp, MAX_SIG_BYTES, sig);
-    sigHttp.end();
+    const bool read = code == 200 && _readBody(http, MAX_SIG_BYTES, sig);
+    http.end();
     if (!read) {
         Serial.printf("  OTA: Signatur HTTP %d, nicht lesbar\n", code);
         return false;
@@ -377,7 +380,7 @@ CheckResult checkManifest(const String& telemetry) {
     String body;
     const bool read = _readBody(http, MAX_MANIFEST_BYTES, body);
     http.end();
-    if (!read || !_signatureMatches(url, reinterpret_cast<const uint8_t*>(body.c_str()), body.length())) {
+    if (!read || !_signatureMatches(http, viaFallback, url, reinterpret_cast<const uint8_t*>(body.c_str()), body.length())) {
         return result;
     }
     // verified: the new image proved it can do a certificate-checked TLS
@@ -890,7 +893,8 @@ int fetchRemoteSettings() {
     bool viaFallback = false;
     const int code = _openGet(http, url, viaFallback);
     if (code != 200) {
-        // 404 = no remote settings file, not an error
+        // 404 = no remote settings file, not an error. The last delivery stays in force: to
+        // withdraw values, publish a signed settings.json without them ({} withdraws all).
         if (code != 404) {
             Serial.printf("  OTA: settings HTTP %d\n", code);
         }
@@ -901,7 +905,7 @@ int fetchRemoteSettings() {
     String body;
     const bool read = _readBody(http, MAX_SETTINGS_BYTES, body);
     http.end();
-    if (!read || !_signatureMatches(url, reinterpret_cast<const uint8_t*>(body.c_str()), body.length())) {
+    if (!read || !_signatureMatches(http, viaFallback, url, reinterpret_cast<const uint8_t*>(body.c_str()), body.length())) {
         return -1;
     }
 

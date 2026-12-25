@@ -126,9 +126,73 @@ static void powerCycles() {
     CHECK(Config::save() && g_nvs["settings"]["NAV_THRESHOLD"] == "450", "gespeicherte 450 wird nicht mit 510 ueberschrieben");
     // Cancel on the settings page posts the displayed values back.
     Config::update("DEADZONE", 600);
-    Config::update("DEADZONE", 410);
-    Config::update("NAV_THRESHOLD", 510);
+    Config::restore("DEADZONE", 410);
+    Config::restore("NAV_THRESHOLD", 510);
     CHECK(Config::save() && g_nvs["settings"]["NAV_THRESHOLD"] == "450", "auch nicht nach Verwerfen");
+  });
+
+  std::printf("Z3 Getippte Schwelle wird so gespeichert, wie sie da steht\n");
+  nvs = boot({}, [] {
+    fetch({{"DEADZONE", 150}, {"NAV_THRESHOLD", 400}});
+    for (int v : {200, 200, 250}) Config::update("NAV_THRESHOLD", v);  // "250" typed, clamped to 200 at first
+    CHECK(Config::save() && g_nvs["settings"]["NAV_THRESHOLD"] == "250", "250 bei Deadzone 150");
+  });
+  boot({}, [] {
+    fetch({{"DEADZONE", 150}, {"NAV_THRESHOLD", 350}});
+    Config::update("DEADZONE", 300);
+    for (int v : {200, 200, 400}) Config::update("NAV_THRESHOLD", v);
+    CHECK(Config::save() && g_nvs["settings"]["NAV_THRESHOLD"] == "400", "400 bei Deadzone 300");
+  });
+
+  std::printf("Z4 Angehobene Schwelle wird auch nach einem bewegten Regler nicht gespeichert\n");
+  boot({}, [] {
+    fetch({{"DEADZONE", 410}, {"NAV_THRESHOLD", 400}});
+    CHECK(Config::NAV_THRESHOLD == 510, "Kontrolle: angehoben");
+    Config::update("DEADZONE", 244);  // joystick slider
+    Config::update("NAV_THRESHOLD", 1022);
+    Config::restore("DEADZONE", 410);  // Cancel
+    Config::restore("NAV_THRESHOLD", 510);
+    Config::update("PUFF_RAW_THRESHOLD", 60000);
+    CHECK(Config::save() && !g_nvs["settings"].count("NAV_THRESHOLD"), "nach Verwerfen und Speichern von etwas anderem");
+    fetch({{"DEADZONE", 150}, {"NAV_THRESHOLD", 400}});
+    CHECK(Config::NAV_THRESHOLD == 400, "der Fernwert gilt weiter");
+  });
+
+  std::printf("Z6 Tippfehler in den Fernwerten\n");
+  nvs = boot({}, [] {
+    fetch({{"PUFF_RAW_THRESHOLD", 60000}, {"DEADZONE", 160}});
+    JsonDocument typo;
+    CHECK(!deserializeJson(typo, R"({"PUFF_RAW_THRESHOLD": 60.000, "NAV_REPEAT_MS": null, "NAV_COOLDOWN_MS": "", "DEADZONE": 170})"),
+          "Kontrolle: gueltiges JSON");
+    CHECK(Config::applyRemote(typo) == 1 && Config::DEADZONE == 170, "der richtige Wert daneben gilt");
+    CHECK(Config::PUFF_RAW_THRESHOLD == 60000, "60.000 aendert die Pusteschwelle nicht");
+    CHECK(Config::NAV_REPEAT_MS == Config::DEFAULT_NAV_REPEAT_MS && Config::NAV_COOLDOWN_MS == Config::DEFAULT_NAV_COOLDOWN_MS,
+          "null und leerer Text aendern nichts");
+  });
+  boot(nvs, [] {
+    CHECK(Config::PUFF_RAW_THRESHOLD == 60000 && Config::DEADZONE == 170, "auch nach einem Neustart");
+    CHECK(!g_nvs["remote"].count("NAV_REPEAT_MS"), "nichts Falsches gespeichert");
+  });
+
+  std::printf("Z13 Frueher lokal gespeicherte Fernwerte blockieren den Server nicht mehr\n");
+  nvs = boot({{"settings", {{"NAV_THRESHOLD", "400"}, {"PUFF_RAW_TH", "60000"}}}}, [] {
+    fetch({{"NAV_THRESHOLD", 400}, {"PUFF_RAW_THRESHOLD", 75000}});
+    CHECK(!g_nvs["settings"].count("NAV_THRESHOLD"), "gleicher Wert wird beim ersten Abruf entfernt");
+    CHECK(g_nvs["settings"]["PUFF_RAW_TH"] == "60000" && Config::PUFF_RAW_THRESHOLD == 60000, "abweichender Wert der Pflege bleibt");
+    fetch({{"NAV_THRESHOLD", 600}, {"PUFF_RAW_THRESHOLD", 75000}});
+    CHECK(Config::NAV_THRESHOLD == 600, "eine Aenderung auf dem Server kommt an");
+  });
+  boot(nvs, [] {
+    Config::update("NAV_THRESHOLD", 550);
+    Config::save();
+    fetch({{"NAV_THRESHOLD", 550}});
+    CHECK(g_nvs["settings"].count("NAV_THRESHOLD"), "Kontrolle: spaeter bewusst Gespeichertes bleibt bei gleichem Fernwert");
+  });
+
+  std::printf("Fernwerte stehen unter NVS-Namen, die das Geraet annimmt\n");
+  nvs = boot({}, [] { fetch({{"PUFF_RAW_THRESHOLD", 60000}, {"PUFF_COOLDOWN_MS", 700}}); });
+  boot(nvs, [] {
+    CHECK(Config::PUFF_RAW_THRESHOLD == 60000 && Config::PUFF_COOLDOWN_MS == 700, "beide langen Namen ueberleben den Neustart");
   });
 
   std::printf("R7 Referenz fuer die Einstellungsseite\n");

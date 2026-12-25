@@ -2,6 +2,8 @@
 
 #include "config.h"
 #include <Preferences.h>
+#include <algorithm>
+#include <iterator>
 
 namespace Config {
 
@@ -221,13 +223,20 @@ bool update(const char* key, int value) {
     int idx = _findKey(key);
     if (idx < 0) return false;
 
-    // The settings page posts displayed values back on Cancel. A raised threshold coming back
-    // unchanged is not a new setting.
-    if (idx == NAV_THRESHOLD_IDX && value == NAV_THRESHOLD) return true;
-
     _set(idx, _clamp(idx, value));
     _applyThreshold();
     return true;
+}
+
+bool restore(const char* key, int value) {
+    if (_findKey(key) == NAV_THRESHOLD_IDX) {
+        Preferences prefs;
+        prefs.begin("settings", true);
+        const int stored = _storedVal(prefs, NAV_THRESHOLD_IDX);
+        prefs.end();
+        if (value == _validatedThreshold(stored, DEADZONE)) value = stored;
+    }
+    return update(key, value);
 }
 
 void getAll(JsonDocument& doc) {
@@ -287,7 +296,12 @@ static void _persistRemote(const bool (&delivered)[NUM_CONFIGURABLE]) {
 int applyRemote(const JsonDocument& remote) {
     // Only apply keys that are NOT locally customized (not in NVS)
     Preferences prefs;
-    prefs.begin("settings", true);  // read-only
+    prefs.begin("settings", false);
+
+    // Firmware up to 4.2.18 stored remote values among the local ones, where they would block
+    // every later change on the server. The first delivery this firmware sees clears them out.
+    const bool first = std::none_of(std::begin(_remote), std::end(_remote),
+                                    [](const RemoteSetting& r) { return r.known; });
 
     int applied = 0;
     bool delivered[NUM_CONFIGURABLE] = {};
@@ -296,9 +310,19 @@ int applyRemote(const JsonDocument& remote) {
         int idx = _findKey(key);
         if (idx < 0) continue;
 
+        // null, "" or 60.000 would read as 0 or 60 and end at the limit of the range.
+        if (!kv.value().is<int>()) {
+            Serial.printf("  Remote setting: %s ist keine ganze Zahl, ignoriert\n", key);
+            delivered[idx] = _remote[idx].known;  // the previous value stays
+            continue;
+        }
+
         const int value = _clamp(idx, kv.value().as<int>());
         _remote[idx] = {value, true};
         delivered[idx] = true;
+        if (first && prefs.isKey(NVS_KEYS[idx]) && prefs.getInt(NVS_KEYS[idx], value) == value) {
+            prefs.remove(NVS_KEYS[idx]);
+        }
 
         // Skip if locally customized. Must look up the STORAGE key, not the
         // public one — they differ for the two shortened keys.

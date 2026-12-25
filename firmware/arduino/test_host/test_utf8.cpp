@@ -60,14 +60,14 @@ int main() {
   for (int b = 0; b < 256; ++b) {
     std::string in(1, char(b));
     const auto out = clean(in);
-    if (!valid(out) || out != (b < 128 ? in : r)) singles = false;
+    if (!valid(out) || out != (b >= 0x20 && b < 0x7F ? in : r)) singles = false;
   }
-  CHECK(singles, "alle 256 Einzelbytes");
+  CHECK(singles, "alle 256 Einzelbytes, Steuerzeichen werden ersetzt (sie machen das JSON ungueltig)");
   std::mt19937 rng(710);
   bool allValid = true, unchanged = true;
   for (int n = 0; n < 2000; ++n) {
     std::string in(rng() % 33, '\0');
-    for (char& byte : in) byte = char(rng() & 255);
+    for (char& byte : in) do byte = char(rng() & 255); while (uint8_t(byte) < 0x20 || byte == 0x7F);
     const auto out = clean(in);
     if (!valid(out)) allValid = false;
     if (valid(in) && out != in) unchanged = false;
@@ -82,6 +82,9 @@ int main() {
   CHECK(findSsid(displayName("M\xFCller"), scanned, raw) && raw == "M\xFCller", "Latin-1-Name");
   CHECK(findSsid(displayName("Caf\xE9 "), scanned, raw) && raw == "Caf\xE9 ", "Leerzeichen am Ende");
   CHECK(!findSsid(displayName("M\xFCller"), {}, raw), "ersetzter Name ohne Scan wird abgelehnt");
+  const std::vector<String> spaced = {" Heimnetz ", "Netz\x01"};
+  CHECK(findSsid(displayName(" Heimnetz "), spaced, raw) && raw == " Heimnetz ", "Leerzeichen am Rand, sonst gueltiger Name");
+  CHECK(findSsid(displayName("Netz\x01"), spaced, raw) && raw == "Netz\x01", "Steuerzeichen im Namen");
   const std::vector<String> genuine = {"a\xEF\xBF\xBD"};
   CHECK(findSsid("a\xEF\xBF\xBD", genuine, raw) && raw == genuine[0], "echtes U+FFFD im Namen");
 

@@ -155,7 +155,16 @@ static void t8b23Serial() {
 
   resetFakes(); serveManifest(4214); g_files = games;
   Updater::checkManifest("");
-  CHECK(g_httpMaxOpen == 1 && g_httpOpen == 0, "Kontrolle: ein Abruf oeffnet genau eine Verbindung und schliesst sie");
+  CHECK(g_httpMaxOpen == 1 && g_httpOpen == 0, "Manifest und Signatur ueber eine einzige Verbindung, danach geschlossen");
+
+  resetFakes(); serveManifest(4214); g_files = games;
+  g_httpCertFails = true;
+  CHECK(!Updater::checkManifest("").offline && g_httpMaxOpen == 1 && g_httpOpen == 0, "ebenso ohne Zertifikat");
+
+  resetFakes(); g_sigOk = true;
+  g_http[BASE + "/settings.json"] = {200, "{}"};
+  g_http[BASE + "/settings.json.sig"] = {200, "c2ln"};
+  CHECK(Updater::fetchRemoteSettings() == 0 && g_httpMaxOpen == 1 && g_httpOpen == 0, "ebenso die Einstellungen");
 }
 
 // --- 8b23: one failed fetch must not roll a good update back ---------------------------------

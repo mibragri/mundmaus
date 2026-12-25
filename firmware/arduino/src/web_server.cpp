@@ -11,6 +11,7 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <algorithm>
+#include <memory>
 
 static const char WLAN_NOT_IN_SCAN[] = "WLAN nicht gefunden. Bitte neu scannen und den Namen aus der Liste wählen.";
 
@@ -118,8 +119,17 @@ void MundMausServer::_cleanupOrphans() {
 void MundMausServer::_setupHttpRoutes() {
     // --- GET / --- Portal HTML
     _httpServer.on("/", HTTP_GET, [this](AsyncWebServerRequest* req) {
-        String html = generatePortal(_wifi);
-        req->send(200, "text/html; charset=utf-8", html);
+        // Sent piece by piece: a page held as one String fails to build when the heap is short,
+        // and an empty String went out as an empty page.
+        const auto page = std::make_shared<const PortalPage>(_puffSensor && _puffSensor->ready());
+        if (!page->complete()) {
+            req->send(503, "text/html; charset=utf-8", reinterpret_cast<const uint8_t*>(PORTAL_BUSY), PORTAL_BUSY_LEN);
+            return;
+        }
+        req->send(req->beginResponse("text/html; charset=utf-8", page->length(),
+                                     [page](uint8_t* buf, size_t maxLen, size_t index) {
+                                         return page->read(buf, maxLen, index);
+                                     }));
     });
 
     // --- GET /api/info ---
@@ -873,6 +883,10 @@ void MundMausServer::_handleWsMessage(AsyncWebSocketClient* client, JsonDocument
         JsonDocument resp;
         resp["type"] = "config_saved";
         resp["ok"]   = saved;
+        // NAV_THRESHOLD may differ from what the page last sent (minimum distance to DEADZONE).
+        JsonDocument curDoc;
+        Config::getAll(curDoc);
+        resp["current"] = curDoc;
         String buf;
         serializeJson(resp, buf);
         _broadcastText(buf);
@@ -999,9 +1013,11 @@ void MundMausServer::processSensorQueue() {
     _ws.cleanupClients();  // prune stale/disconnected WebSocket clients
 
     // Compared here instead of queued by the sensor task: a full queue would lose the change.
+    // Repeated, because the library drops messages for a client that has stopped reading.
     const bool puffReady = _puffSensor && _puffSensor->ready();
-    if (puffReady != _puffReadySent) {
+    if (puffReady != _puffReadySent || millis() - _puffStatusMs >= 5000) {
         _puffReadySent = puffReady;
+        _puffStatusMs = millis();
         _broadcastText(_puffStatusJson(puffReady));
     }
 
@@ -1037,9 +1053,8 @@ void MundMausServer::processSensorQueue() {
                 jc.add(ev.intVal);
                 jc.add(ev.intVal2);
             }
-            if (ev.intVal3 != 0) {
-                doc["puff_baseline"] = ev.intVal3;
-            }
+            doc["puff_ok"] = ev.value > 0;
+            if (ev.value > 0) doc["puff_baseline"] = ev.intVal3;
             break;
         }
         case SensorEvent::UPDATE_PROGRESS:
@@ -1299,7 +1314,7 @@ int MundMausServer::_applyConfigValues(JsonObjectConst values) {
         if (!kv.value().is<int>() && !kv.value().is<float>()) {
             continue;
         }
-        if (Config::update(key, (int)kv.value().as<float>())) {
+        if (Config::restore(key, (int)kv.value().as<float>())) {
             applied++;
         }
     }

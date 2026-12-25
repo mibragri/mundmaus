@@ -6,7 +6,7 @@ static const char REPLACEMENT[] = "\xEF\xBF\xBD";  // U+FFFD
 // Return the length of one valid sequence, or zero at an invalid byte.
 static size_t sequenceLength(const uint8_t* p, size_t remaining) {
     const uint8_t lead = p[0];
-    if (lead < 0x80) return 1;
+    if (lead < 0x80) return lead >= 0x20 && lead != 0x7F ? 1 : 0;  // ArduinoJson leaves control characters unescaped
     if (lead < 0xC2 || lead > 0xF4) return 0;
     const size_t length = lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
     if (remaining < length) return 0;
@@ -46,11 +46,8 @@ String displayName(const String& ssid) {
 }
 
 bool findSsid(const String& listed, const std::vector<String>& scanned, String& ssid) {
-    ssid = listed;
-    if (listed.indexOf(REPLACEMENT) < 0) return true;
     const auto hit = std::find_if(scanned.begin(), scanned.end(),
                                   [&](const String& raw) { return displayName(raw) == listed; });
-    if (hit == scanned.end()) return false;
-    ssid = *hit;
-    return true;
+    ssid = hit == scanned.end() ? listed : *hit;
+    return hit != scanned.end() || listed.indexOf(REPLACEMENT) < 0;
 }

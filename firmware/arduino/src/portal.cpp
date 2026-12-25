@@ -1,10 +1,10 @@
-// portal.cpp -- Generate portal HTML (mirrors MicroPython _generate_portal)
+// portal.cpp -- Portal HTML (mirrors MicroPython _generate_portal)
 
 #include "portal.h"
 #include "config.h"
 #include <LittleFS.h>
-#include <WiFi.h>
 #include <algorithm>
+#include <numeric>
 #include <vector>
 
 // ============================================================
@@ -47,11 +47,8 @@ max-width:calc(100vw - 12em);white-space:nowrap;overflow:hidden;text-overflow:el
 </style></head><body>
 <h1>MundMaus</h1>)==";
 
-// Settings gear + version — assembled dynamically in generatePortal()
-
-// Shown by the script on a puff_status message, which arrives on every connect and every change.
-static const char PORTAL_PUFF_ALERT[] PROGMEM = R"==(<div id="puff-alert" role="alert"
-style="display:none;max-width:800px;padding:1em;margin-bottom:1em;background:#FFD700;color:#000;
+// Follows <div id="puff-alert" ...; the script shows and hides it on every puff_status message.
+static const char PORTAL_PUFF_ALERT[] PROGMEM = R"==( style="max-width:800px;padding:1em;margin-bottom:1em;background:#FFD700;color:#000;
 font-size:1.4em;font-weight:700;line-height:1.4;border-radius:12px">Pusten wird gerade nicht erkannt.
 Bitte prüfen, ob Schlauch und Kabel am Drucksensor fest sitzen – danach geht es von selbst wieder,
 ohne Neustart.</div>)==";
@@ -82,20 +79,35 @@ function _fadeOut(){
   // Fallback: force reload after 15s in case WS reconnect fails
   setTimeout(function(){location.reload();},15000);
 }
+// The device answers every heartbeat, so a silent socket is dead even if the browser has not
+// noticed yet: after a power cut it takes about 40 s, and the page would show an old state.
+// Not device-link.js: the update button has to work even if the files under /www/ are damaged.
+var _ws=null,_lastSign=0;
+setInterval(function(){
+  if(!_ws)return;
+  if(Date.now()-_lastSign>(_updating?30000:10000)){var dead=_ws;dead.onclose();dead.close();}
+  else if(_ws.readyState===1)_ws.send('{"type":"hb"}');
+},2000);
 function connectWS(){
-  var ws=new WebSocket('ws://'+location.hostname+':81');
+  var ws=_ws=new WebSocket('ws://'+location.hostname+':81');
+  _lastSign=Date.now();
   ws.onopen=function(){
+    _lastSign=Date.now();
     if(_updating){location.reload();return;}
     fetch('/api/updates/check',{method:'POST'}).catch(function(){});
   };
   ws.onclose=function(){
+    if(ws!==_ws)return;
+    _ws=null;
     if(_updating) _fadeOut();
     setTimeout(connectWS,3000);
   };
   ws.onmessage=function(e){
+    if(ws!==_ws)return;
+    _lastSign=Date.now();
     var d=JSON.parse(e.data);
     if(d.type==='update_status') showUpd(d);
-    else if(d.type==='puff_status') document.getElementById('puff-alert').style.display=d.ready?'none':'block';
+    else if(d.type==='puff_status') document.getElementById('puff-alert').hidden=d.ready;
     else if(d.type==='update_progress'){
       _updating=true;
       document.getElementById('upd-btn').style.display='none';
@@ -190,6 +202,12 @@ document.addEventListener('keydown',function(e){
 });
 </script>)==";
 
+extern const char PORTAL_BUSY[] PROGMEM = R"==(<!DOCTYPE html><html lang="de"><head><meta charset="UTF-8">
+<meta http-equiv="refresh" content="3"><title>MundMaus</title></head>
+<body style="background:#000;color:#FFD700;font:2em system-ui,sans-serif;text-align:center;padding-top:20vh">
+Einen Moment bitte.<br>Die Seite kommt gleich von selbst.</body></html>)==";
+extern const size_t PORTAL_BUSY_LEN = sizeof(PORTAL_BUSY) - 1;
+
 // ============================================================
 // GAME DISCOVERY
 // ============================================================
@@ -258,52 +276,50 @@ static void discoverGames(std::vector<GameEntry>& out) {
 }
 
 // ============================================================
-// GENERATE PORTAL
+// PORTAL PAGE
 // ============================================================
 
-String generatePortal(WiFiManager& wifi) {
-    (void)wifi;
-
-    // Discover games from LittleFS
+PortalPage::PortalPage(bool puffReady) {
     std::vector<GameEntry> games;
     discoverGames(games);
-
-    // Build game buttons
-    String btns;
+    _complete = _games.reserve(games.size() * 80);
     for (const auto& g : games) {
-        // cppcheck-suppress useStlAlgorithm -- std::accumulate (C++17) assigns acc = acc + x and copies the growing String on every step
-        btns += "<a href=\"/www/" + g.filename + "\" class=\"g\">" + g.label + "</a>";
+        _complete = _complete && _games.concat("<a href=\"/www/") && _games.concat(g.filename) &&
+                    _games.concat("\" class=\"g\">") && _games.concat(g.label) && _games.concat("</a>");
     }
 
-    // ---- Assemble HTML ----
-    String html;
-    html.reserve(4096);
+    _parts = {
+        PORTAL_HEAD,
+        // Decided here and not only by the script: a page whose WebSocket never connects must warn too.
+        "<div id=\"puff-alert\" role=\"alert\"", puffReady ? " hidden" : "", PORTAL_PUFF_ALERT,
+        // Update section above the games, hidden until the script knows of an update.
+        PORTAL_UPDATE_SECTION,
+        "<div class=\"gs\">", _games.c_str(), "</div>",
+        "<div class=\"settings-gear\"><span style=\"font-size:.6em;opacity:.6;margin-right:8px\">v", Config::VERSION,
+        "</span><a href=\"/www/settings.html\" style=\"color:inherit;text-decoration:none\">&#9881;</a>"
+        " <span onclick=\"location.reload()\" style=\"cursor:pointer;margin-left:8px\">&#8635;</span></div>",
+        PORTAL_SCRIPT,
+        // Connection guard: same caretaker-facing "device unreachable" overlay as
+        // the games. Absolute path — the portal is served from "/", not "/www/".
+        "<script src=\"/www/conn-guard.js\"></script></body></html>",
+    };
+    _length = std::accumulate(_parts.begin(), _parts.end(), size_t{0},
+                              [](size_t sum, const char* part) { return sum + strlen(part); });
+}
 
-    // Head + title
-    html += FPSTR(PORTAL_HEAD);
-    html += FPSTR(PORTAL_PUFF_ALERT);
-
-    // Update section (hidden by default, shown by JS if updates available)
-    // Placed ABOVE the game grid so it's the first thing the user sees
-    html += FPSTR(PORTAL_UPDATE_SECTION);
-
-    // Game buttons
-    html += F("<div class=\"gs\">");
-    html += btns;
-    html += F("</div>");
-
-    // Settings gear + version (fixed bottom-right)
-    html += F("<div class=\"settings-gear\"><span style=\"font-size:.6em;opacity:.6;margin-right:8px\">v");
-    html += Config::VERSION;
-    html += F("</span><a href=\"/www/settings.html\" style=\"color:inherit;text-decoration:none\">&#9881;</a>"
-              " <span onclick=\"location.reload()\" style=\"cursor:pointer;margin-left:8px\">&#8635;</span></div>");
-
-    // Script
-    html += FPSTR(PORTAL_SCRIPT);
-
-    // Connection guard: same caretaker-facing "device unreachable" overlay as
-    // the games. Absolute path — the portal is served from "/", not "/www/".
-    html += F("<script src=\"/www/conn-guard.js\"></script></body></html>");
-
-    return html;
+size_t PortalPage::read(uint8_t* buf, size_t maxLen, size_t offset) const {
+    size_t copied = 0;
+    for (const char* part : _parts) {
+        const size_t len = strlen(part);
+        if (offset >= len) {
+            offset -= len;
+            continue;
+        }
+        const size_t n = std::min(len - offset, maxLen - copied);
+        memcpy(buf + copied, part + offset, n);
+        copied += n;
+        offset = 0;
+        if (copied == maxLen) break;
+    }
+    return copied;
 }

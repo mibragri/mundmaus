@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { gotoGame, esp32Cooldown, LOCAL } from './helpers';
 
 test.describe('Settings page', () => {
@@ -219,6 +219,113 @@ test.describe('Settings page — values come from the device', () => {
     await page.locator('#btn-reset').click();
     await expect(page.locator('#toast')).toContainText('Zurückgesetzt');
     await expect(badge).not.toHaveClass(/visible/);
+  });
+
+  // A device that behaves like the firmware: it forgets previews, raises NAV_THRESHOLD, answers a save
+  // with its values. Returns what it was sent and what it runs.
+  async function device(page: Page, start: Record<string, number>, saved = {}) {
+    const dev = { running: { ...start }, sent: [] as { type: string; key?: string; value?: number }[],
+                  push: (_: object) => {} };
+    const current = () => {
+      const c = { ...dev.running };
+      if (c.NAV_THRESHOLD <= c.DEADZONE + 50) c.NAV_THRESHOLD = c.DEADZONE + 100;
+      return c;
+    };
+    await page.route('**/api/settings', route =>
+      route.fulfill({ json: { current: current(), saved, defaults: FACTORY, reference: current() } }));
+    await page.routeWebSocket(/:81\/?$/, ws => {
+      dev.push = msg => ws.send(JSON.stringify(msg));
+      dev.push({ type: 'wifi_status', connected: true });
+      ws.onMessage(raw => {
+        const msg = JSON.parse(String(raw));
+        if (msg.type === 'hb') { ws.send('{"type":"hb"}'); return; }
+        dev.sent.push(msg);
+        if (msg.type === 'config_preview') dev.running[msg.key] = msg.value;
+        if (msg.type === 'config_save') dev.push({ type: 'config_saved', ok: true, current: current() });
+      });
+    });
+    await gotoGame(page, 'settings');
+    await expect(page.locator('#exp-DEADZONE')).toHaveValue(String(start.DEADZONE));
+    await expect(page.locator('#ws-status')).toHaveClass(/connected/);
+    return dev;
+  }
+
+  test('Save stores the values on the page even if the device has dropped the preview', async ({ page }) => {
+    const dev = await device(page, DEVICE);
+    await page.locator('#slider-joy').press('ArrowLeft');
+    const shown = { DEADZONE: Number(await page.locator('#exp-DEADZONE').inputValue()),
+                    NAV_THRESHOLD: Number(await page.locator('#exp-NAV_THRESHOLD').inputValue()) };
+    await expect.poll(() => dev.running.NAV_THRESHOLD).toBe(shown.NAV_THRESHOLD);
+    expect(shown.NAV_THRESHOLD).not.toBe(DEVICE.NAV_THRESHOLD);
+
+    Object.assign(dev.running, DEVICE);  // 60 s without input
+    dev.sent.length = 0;
+    await page.locator('#btn-save').click();
+    await expect(page.locator('#toast')).toContainText('Gespeichert');
+    expect(dev.running).toMatchObject(shown);
+    // Only what this visit changed, DEADZONE first, all of it before the save.
+    expect(dev.sent.map(m => m.key ?? m.type)).toEqual(['DEADZONE', 'NAV_THRESHOLD', 'config_save']);
+  });
+
+  test('after Save the page shows the threshold the device really runs', async ({ page }) => {
+    const dev = await device(page, { ...FACTORY, DEADZONE: 410, NAV_THRESHOLD: 400 });
+    const threshold = page.locator('#exp-NAV_THRESHOLD');
+    await expect(threshold).toHaveValue('510');  // raised by the device
+    await page.locator('#expert-toggle').click();
+    await page.locator('#exp-DEADZONE').fill('150');
+    await expect.poll(() => dev.running.DEADZONE).toBe(150);
+    await page.locator('#btn-save').click();
+    await expect(page.locator('#toast')).toContainText('Gespeichert');
+    await expect(threshold).toHaveValue('400');
+    await expect(page.locator('#unsaved-badge')).not.toHaveClass(/visible/);
+  });
+
+  test('another page saving does not unlock this one before its values are there', async ({ page }) => {
+    await page.route('**/api/settings', route => route.abort('connectionrefused'));
+    let push: (msg: object) => void = () => {};
+    await page.routeWebSocket(/:81\/?$/, ws => {
+      push = msg => ws.send(JSON.stringify(msg));
+      push({ type: 'wifi_status', connected: true });
+      ws.onMessage(() => ws.send('{"type":"hb"}'));
+    });
+    await gotoGame(page, 'settings');
+    await expect(page.locator('#ws-status')).toHaveClass(/connected/);
+    push({ type: 'config_saved', ok: true, current: DEVICE });
+    await page.unroute('**/api/settings');
+    await page.route('**/api/settings', route => route.fulfill({ json: answer }));
+    await expect(page.locator('#exp-PUFF_RAW_THRESHOLD')).toHaveValue('40000', { timeout: 10_000 });
+    await expect(page.locator('#slider-puff')).toBeEnabled();
+  });
+
+  test('Calibrate reports a pressure sensor that does not answer', async ({ page }) => {
+    const dev = await device(page, DEVICE);
+    const toast = page.locator('#toast');
+    dev.push({ type: 'calibrate_done', joy_center: [1820, 1857], puff_ok: false });
+    await expect(toast).toContainText('Drucksensor antwortet nicht');
+    await expect(toast).toHaveClass(/error/);
+    dev.push({ type: 'calibrate_done', joy_center: [1820, 1857], puff_ok: true, puff_baseline: 0 });
+    await expect(toast).toContainText('Puff(0)');
+    await expect(toast).toHaveClass(/success/);
+    dev.push({ type: 'calibrate_done', joy_center: [1820, 1857], puff_baseline: -5 });  // up to 4.2.18
+    await expect(toast).toContainText('Puff(-5)');
+  });
+
+  test('after a reset the reference of the device decides, not the defaults', async ({ page }) => {
+    const remote = { ...FACTORY, NAV_THRESHOLD: 400 };
+    const dev = await device(page, DEVICE);
+    dev.push({ type: 'config_values', current: remote, saved: {}, defaults: FACTORY,
+               reference: { ...remote, NAV_THRESHOLD: 420 } });
+    await expect(page.locator('#exp-NAV_THRESHOLD')).toHaveValue('400');
+    await expect(page.locator('#unsaved-badge')).toHaveClass(/visible/);
+  });
+
+  test('with firmware that sends no reference, remote values do not count as unsaved', async ({ page }) => {
+    const current = { ...FACTORY, NAV_THRESHOLD: 400, PUFF_RAW_THRESHOLD: 40000 };
+    await page.route('**/api/settings', route =>
+      route.fulfill({ json: { current, saved: { PUFF_RAW_THRESHOLD: 40000 }, defaults: FACTORY } }));
+    await gotoGame(page, 'settings');
+    await expect(page.locator('#exp-NAV_THRESHOLD')).toHaveValue('400');
+    await expect(page.locator('#unsaved-badge')).not.toHaveClass(/visible/);
   });
 
   test('with firmware that sends no reference, stored values still count over the defaults', async ({ page }) => {

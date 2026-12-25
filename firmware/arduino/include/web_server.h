@@ -33,7 +33,7 @@ struct SensorEvent {
                 UPDATE_PROGRESS, UPDATE_COMPLETE, UPDATE_ERROR, UPDATE_RESULT,
                 DEBUG_JOYSTICK } type;
     char data[64];   // see format contract above
-    float value;     // for puff_level
+    float value;     // for puff_level; calibrate_done: 1 if the pressure sensor was calibrated
     int intVal;      // progress current, calibrate centerX, update_complete needsReboot
     int intVal2;     // for progress total, calibrate centerY
     int intVal3;     // for calibrate_done: baseline
@@ -120,7 +120,8 @@ private:
     // Sensor pointers (owned by main, nullable)
     CalibratedJoystick* _joystick = nullptr;
     PuffSensor*         _puffSensor = nullptr;
-    bool _puffReadySent = false;  // last state broadcast as puff_status
+    bool _puffReadySent = false;       // last state broadcast as puff_status
+    unsigned long _puffStatusMs = 0;   // millis() of that broadcast
 
     // Cached OTA check result.
     // P1-2: Written by the periodic check task (Core 1) and the OTA install

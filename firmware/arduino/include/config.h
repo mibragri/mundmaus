@@ -141,6 +141,11 @@ void reset();
 /// Returns true if key was valid and updated
 bool update(const char* key, int value);
 
+/// Put back a value the settings page displayed before a change (Cancel). As update(), except
+/// that a NAV_THRESHOLD which was only raised for DEADZONE does not become a setting of its own.
+/// DEADZONE has to be put back first.
+bool restore(const char* key, int value);
+
 /// Populate JsonDocument with all current configurable values
 void getAll(JsonDocument& doc);
 

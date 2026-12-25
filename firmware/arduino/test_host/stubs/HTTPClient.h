@@ -16,7 +16,7 @@ extern std::atomic<int> g_httpGetMs;       // each GET keeps its connection open
 extern std::atomic<int> g_httpGets, g_httpOpen, g_httpMaxOpen;  // GETs made; connections open now, at most
 class HTTPClient {
  public:
-  ~HTTPClient() { end(); }
+  ~HTTPClient() { close(); }
   void setConnectTimeout(int32_t) {} void setTimeout(uint16_t) {} void setFollowRedirects(followRedirects_t) {}
   bool begin(const String& url) { std::string u = url.c_str(); url_ = u.substr(0, u.find('?')); checked_ = false; return true; }
   bool begin(const String& url, const char*) { begin(url); checked_ = true; return true; }
@@ -32,16 +32,16 @@ class HTTPClient {
     if (g_httpGetMs > 0) std::this_thread::sleep_for(std::chrono::milliseconds(g_httpGetMs.load()));
     int left = g_httpFailNext;
     while (left > 0 && !g_httpFailNext.compare_exchange_weak(left, left - 1)) {}
-    if (left > 0) return -1;
-    if (checked_ && g_httpCertFails) return -1;
+    if (left > 0 || (checked_ && g_httpCertFails)) { close(); return -1; }
     const auto it = g_http.find(url_);
     if (it == g_http.end()) return 404;
     c_.load(it->second.second);
     return it->second.first;
   }
   String getString() { const auto it = g_http.find(url_); return String(it != g_http.end() ? it->second.second.c_str() : ""); }
-  void end() { if (open_) { open_ = false; --g_httpOpen; } }
+  void end() {}  // like the real one: a kept-alive connection stays open for reuse, with its TLS session
   int getSize() { const auto it = g_http.find(url_); return it != g_http.end() ? (int)it->second.second.size() : 0; }
   WiFiClient* getStreamPtr() { return &c_; } bool connected() { return false; }
- private: std::string url_; bool checked_ = false; bool open_ = false; WiFiClient c_;
+ private: void close() { if (open_) { open_ = false; --g_httpOpen; } }
+  std::string url_; bool checked_ = false; bool open_ = false; WiFiClient c_;
 };

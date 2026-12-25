@@ -169,11 +169,13 @@ HX710B 24-bit ADC Bit-Bang-Reader fuer MPS20N0040D-S.
 
 Bei der Arduino-Firmware ist der Sensor bereit, sobald er kalibriert ist und
 aktuelle Messwerte liefert. Fehlen beim Start Messwerte, uebernimmt er nach
-15 Sekunden fortlaufender Messungen den Druck, bei dem die meisten Messwerte
-lagen; kurzes Pusten stoert dabei nicht. Nach mehr als 2 Sekunden ohne Messwert
-gilt er als ausgefallen. Solange er nicht bereit ist, bleibt der Pegel bei null
+15 Sekunden fortlaufender Messungen den niedrigsten Druck, bei dem mindestens ein
+Viertel der Messwerte lag. Pusten verlaengert das nur um wenige Sekunden: Bereit wird
+er beim naechsten Messwert auf diesem Ruhedruck, nie mitten im Pusten. Nach mehr als
+2 Sekunden ohne Messwert gilt er als ausgefallen. Solange er nicht bereit ist, bleibt der Pegel bei null
 und das Portal zeigt einen Hinweis zur Kontrolle von Schlauch und Kabel, der von
-selbst wieder verschwindet.
+selbst wieder verschwindet. "Kalibrieren" uebernimmt den Ruhedruck sofort, wenn der
+Sensor Messwerte liefert; sonst meldet die Einstellungsseite, dass er nicht antwortet.
 
 `/api/sensor` und die Telemetrie im Update-Abruf unterscheiden dabei drei Faelle:
 
@@ -269,10 +271,15 @@ Alle Nachrichten sind JSON.
 {"type": "wifi_status",  "mode": "station|ap", "ssid": "...", "ip": "..."}
 {"type": "wifi_networks","networks": ["SSID1", "SSID2"]}
 {"type": "config_values","deadzone": 150, "nav_threshold": 450, ...}
-{"type": "config_saved", "ok": true}
+{"type": "config_saved", "ok": true, "current": {"DEADZONE": 150, "NAV_THRESHOLD": 450}}
+{"type": "calibrate_done", "joy_center": [1820, 1857], "puff_ok": true, "puff_baseline": -433993}
 {"type": "update_progress", "current": 2, "total": 5, "file": "chess.html.gz"}
 {"type": "update_complete", "message": "...", "reboot": true}
 ```
+
+`puff_status` kommt beim Verbinden, bei jeder Aenderung und sonst alle 5 Sekunden.
+`current` in `config_saved` nennt alle Werte, mit denen das Geraet laeuft (hier gekuerzt).
+Bei `puff_ok: false` hat der Drucksensor beim Kalibrieren nicht geantwortet; `puff_baseline` fehlt dann.
 
 Bei `reboot: true` startet die Arduino-Firmware das Geraet selbst neu und das
 Portal wartet auf die Verbindung. Bei `false` oder fehlendem Feld laedt das
@@ -320,7 +327,8 @@ Signaturen (`<datei>.sig`). Das Portal zeigt verfuegbare Updates an — der User
   Boot das Manifest ueber eine Verbindung mit geprueftem Zertifikat laedt (HTTP 200, dann
   `markBootOk()`; bis zu vier Versuche im Abstand von 15 s); sonst, auch ausserhalb des
   Station-Modus, Rollback auf das vorige Image. OTA-Netzabrufe laufen nacheinander, nie zwei
-  TLS-Verbindungen zugleich: zwei passen nicht in den Speicher.
+  TLS-Verbindungen zugleich: zwei passen nicht in den Speicher. Eine `.sig` kommt deshalb ueber
+  dieselbe Verbindung wie ihre Datei; `HTTPClient::end()` allein schliesst sie nicht.
   Ab 4.2.17 prueft der Updater das Zertifikat gegen ISRG Root X1 (`include/ota_ca.h`).
   Scheitert die Pruefung, holt er die Datei ohne Zertifikat.
   Ab 4.2.18 ist das Zertifikat nur Transport; vertraut wird allein dem Signaturschluessel,
@@ -367,7 +375,11 @@ koennen sie nichts, denn sie stehen in der oeffentlich abrufbaren `firmware.bin`
 
 **Fernkonfiguration:** `ota/settings.json` im Repo wird bei jedem Deploy als
 `/ota/settings.json` mit hochgeladen, samt Signatur. Die Geraete laden sie und uebernehmen
-die Werte, ab 4.2.18 nur mit gueltiger Signatur.
+die Werte, ab 4.2.18 nur mit gueltiger Signatur. `tools/check_remote_settings.py` laesst den
+Deploy nur mit bekannten Namen und ganzen Zahlen im erlaubten Bereich zu.
+Die letzte Lieferung gilt weiter, auch wenn die Datei auf dem Server fehlt. Zurueckgezogen wird ein
+Wert, indem er in der naechsten Fassung fehlt (`{}` fuer alle); wirksam wird das beim naechsten Neustart
+nach dem Abruf.
 
 ### Pruefstand vor jedem OTA
 

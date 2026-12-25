@@ -1,5 +1,5 @@
-import { test, expect } from '@playwright/test';
-import { gotoESP32, esp32Cooldown } from './api-helpers';
+import { test, expect, type Page } from '@playwright/test';
+import { gotoESP32, esp32Cooldown, fetchHTML, fetchJSON } from './api-helpers';
 
 const ESP32_HOST = (process.env.ESP32_URL ?? 'http://192.168.178.86').replace(/^https?:\/\//, '');
 
@@ -91,5 +91,50 @@ test.describe('WebSocket connectivity', () => {
     });
     expect(types.some(t => typeof t === 'string' && t.length > 0),
            `no typed JSON frame among: ${frames.slice(0, 3).join(' | ')}`).toBe(true);
+  });
+
+  // Sends one message from the device's own page and collects what arrives until `until` type has come
+  // `count` times or the time is up.
+  async function talk(page: Page, send: object | null, until: string, count: number, ms: number) {
+    await page.goto(`http://${ESP32_HOST}/www/settings.html`, { waitUntil: 'domcontentloaded' });
+    return page.evaluate(({ host, send, until, count, ms }) =>
+      new Promise<Record<string, unknown>[]>(resolve => {
+        const got: Record<string, unknown>[] = [];
+        const ws = new WebSocket(`ws://${host}:81`);
+        const done = () => { clearTimeout(timer); ws.onmessage = null; ws.close(); resolve(got); };
+        const timer = setTimeout(done, ms);
+        ws.onopen = () => { if (send) ws.send(JSON.stringify(send)); };
+        ws.onmessage = e => {
+          got.push(JSON.parse(e.data));
+          if (got.filter(m => m.type === until).length >= count) done();
+        };
+      }), { host: ESP32_HOST, send, until, count, ms });
+  }
+
+  test('5. puff_status arrives on connect, is repeated and agrees with /api/sensor', async ({ page }) => {
+    const got = await talk(page, null, 'puff_status', 3, 14_000);
+    const states = got.filter(m => m.type === 'puff_status');
+    expect(states.length).toBe(3);
+    const { data } = await fetchJSON(page, '/api/sensor');
+    expect(states[2].ready).toBe((data as { puff: { ready: boolean } }).puff.ready);
+    const { html } = await fetchHTML(page, '/');
+    expect(/id="puff-alert" role="alert" hidden/.test(html)).toBe(states[2].ready);
+  });
+
+  test('6. calibrate_done says whether the pressure sensor answered', async ({ page }) => {
+    const got = await talk(page, { type: 'calibrate' }, 'calibrate_done', 1, 10_000);
+    const done = got.find(m => m.type === 'calibrate_done');
+    const { data } = await fetchJSON(page, '/api/sensor');
+    const puff = (data as { puff: { stale: boolean } }).puff;
+    expect(done?.puff_ok).toBe(!puff.stale);
+    expect('puff_baseline' in done!).toBe(!puff.stale);
+  });
+
+  test('7. config_saved names the values the device runs', async ({ page }) => {
+    const got = await talk(page, { type: 'config_save' }, 'config_saved', 1, 10_000);
+    const saved = got.find(m => m.type === 'config_saved');
+    const { data } = await fetchJSON(page, '/api/settings');
+    expect(saved?.ok).toBe(true);
+    expect(saved?.current).toEqual((data as { current: object }).current);
   });
 });

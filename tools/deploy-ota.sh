@@ -37,8 +37,8 @@ if [[ ! -f "$MANIFEST" ]]; then
     echo -e "${RED}ERROR: manifest.json not found. Run tools/update_manifest.py first.${NC}"
     exit 1
 fi
-if ! python3 -m json.tool "$REMOTE_SETTINGS" > /dev/null; then
-    echo -e "${RED}ERROR: $REMOTE_SETTINGS is missing or not valid JSON.${NC}"
+if ! python3 "$SCRIPT_DIR/check_remote_settings.py" "$REMOTE_SETTINGS"; then
+    echo -e "${RED}Remote settings check failed. Aborting deploy.${NC}"
     exit 1
 fi
 

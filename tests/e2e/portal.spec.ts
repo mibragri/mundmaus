@@ -89,4 +89,19 @@ test.describe('Portal (ESP32 root)', () => {
       expect(href).toMatch(/^\/www\/\w[\w-]*\.html$/);
     }
   });
+
+  // Every opening starts an update check. While it ran, pages used to arrive empty, and after a few
+  // of them the device was off the network.
+  test('the page is complete every time, also while the device checks for updates', async ({ page }) => {
+    test.setTimeout(120_000);
+    const lengths: number[] = [];
+    for (let i = 0; i < 16; i++) {
+      const response = await page.goto('/', { waitUntil: 'domcontentloaded', timeout: 8000 });
+      const body = await response!.text();
+      expect(body.endsWith('</html>'), `opening ${i + 1}: ${body.length} characters`).toBe(true);
+      lengths.push(body.length);
+      await page.waitForTimeout(3000);
+    }
+    expect(new Set(lengths).size).toBe(1);
+  });
 });

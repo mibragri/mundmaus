@@ -111,17 +111,15 @@ static void sensorTask(void* param) {
             if (joystick) {
                 joystick->calibrate();
             }
-            if (puffSensor->ready()) {
-                puffSensor->calibrateBaseline();
-            }
+            const bool puffOk = !puffSensor->stale() && puffSensor->calibrateBaseline();
 
             // C1: Send calibrate_done with correct JSON keys (match MicroPython)
             SensorEvent ev;
             ev.type = SensorEvent::CALIBRATE_DONE;
-            ev.value = 0;
+            ev.value = puffOk ? 1.0f : 0.0f;
             ev.intVal  = joystick ? joystick->centerX : 0;
             ev.intVal2 = joystick ? joystick->centerY : 0;
-            ev.intVal3 = puffSensor->ready() ? puffSensor->baseline : 0;
+            ev.intVal3 = puffSensor->baseline;
             xQueueSend(server->sensorQueue(), &ev, 0);
         }
 

@@ -1,6 +1,7 @@
 // Exercise the real HX710B reader and puff detection against clocked samples.
 #include "sensors.h"
 #include "fakes.h"
+#include <random>
 
 static constexpr int32_t REST = 500000;
 
@@ -8,6 +9,16 @@ static bool sample(PuffSensor& sensor, int32_t raw) {
   queueHxSample(raw);
   sensor.poll();
   return sensor.detectPuff();
+}
+
+// Feeds 10 samples per second. Returns true if any of them clicked.
+static bool hold(PuffSensor& sensor, int32_t raw, unsigned long ms) {
+  bool clicked = false;
+  for (unsigned long t = 0; t < ms; t += 100) {
+    if (sample(sensor, raw)) clicked = true;
+    delay(100);
+  }
+  return clicked;
 }
 
 static void recovery() {
@@ -52,7 +63,7 @@ static void interrupted() {
   sensor.poll();
   delay(Config::PUFF_STALE_MS + 1);
   sensor.poll();
-  CHECK(!sample(sensor, REST) && !sensor.ready(), "nach Ausfall beginnt die Wartezeit erneut");
+  CHECK(!hold(sensor, 2000, Config::PUFF_REBASE_MS - 200) && !sensor.ready(), "nach Ausfall beginnt die Wartezeit erneut");
   delay(100);
   CHECK(!sample(sensor, 0), "Nullmessung unterbricht die Kalibrierung ohne Klick");
   delay(100);
@@ -65,16 +76,6 @@ static void interrupted() {
   CHECK(quiet, "ein Ausreisser am Ende der Wartezeit wird weder Ruhedruck noch Klick");
   delay(100);
   CHECK(!sample(sensor, REST) && sensor.ready() && sensor.baseline == REST, "der naechste Ruhewert schliesst ab");
-}
-
-// Feeds 10 samples per second. Returns true if any of them clicked.
-static bool hold(PuffSensor& sensor, int32_t raw, unsigned long ms) {
-  bool clicked = false;
-  for (unsigned long t = 0; t < ms; t += 100) {
-    if (sample(sensor, raw)) clicked = true;
-    delay(100);
-  }
-  return clicked;
 }
 
 static void puffingWhileCalibrating() {
@@ -93,6 +94,75 @@ static void puffingWhileCalibrating() {
     CHECK(sensor.ready() && sensor.baseline == REST, "trotz Pusten bereit, mit dem Ruhedruck");
     CHECK(sample(sensor, puff), "der naechste Puster klickt");
   }
+}
+
+// However he puffs, his click may only stay dead for a short, bounded time.
+static void anyPuffRhythm() {
+  std::printf("Z1 Erstkalibrierung endet bei jedem Pusterhythmus\n");
+  struct Rhythm { double on, off; };
+  unsigned long longest = 0;
+  bool restOk = true, clicked = false;
+  for (const Rhythm r : {Rhythm{0.3, 1.0}, {0.5, 1.0}, {0.5, 0.5}, {1.0, 1.0}, {1.5, 1.0}, {2.0, 1.0}}) {
+    for (int seed = 0; seed < 30; ++seed) {
+      std::mt19937 rng(seed);
+      std::uniform_real_distribution<double> jitter(0.8, 1.2), strength(100000, 300000);
+      std::normal_distribution<double> noise(0, 1500);
+      resetFakes();
+      PuffSensor sensor(HX_DATA, HX_CLK);
+      const unsigned long start = millis();
+      bool on = false;
+      double left = r.off * jitter(rng) * 1000, puff = 0, level = 0;
+      while (!sensor.ready() && millis() - start < 60000) {
+        level += ((on ? puff : 0) - level) * 0.7;
+        if (sample(sensor, REST + int(level + noise(rng)))) clicked = true;
+        delay(100);
+        if ((left -= 100) <= 0) {
+          on = !on;
+          if (on) puff = strength(rng);
+          left += (on ? r.on : r.off) * jitter(rng) * 1000;
+        }
+      }
+      longest = std::max(longest, millis() - start);
+      if (abs(sensor.baseline - REST) >= Config::PUFF_RAW_THRESHOLD / 2) restOk = false;
+    }
+  }
+  std::printf("        laengste Wartezeit %lu ms\n", longest);
+  CHECK(longest < 20000, "bereit in unter 20 s");
+  CHECK(restOk, "immer mit dem Ruhedruck");
+  CHECK(!clicked, "ohne Klick waehrend der Kalibrierung");
+}
+
+static void levelRisesWhileCalibrating() {
+  std::printf("Z1 Druck steigt waehrend der Erstkalibrierung und bleibt oben\n");
+  resetFakes();
+  PuffSensor sensor(HX_DATA, HX_CLK);
+  hold(sensor, REST, 10000);
+  CHECK(!hold(sensor, REST + 300000, 40000), "kein Klick");
+  CHECK(sensor.ready() && sensor.baseline == REST + 300000, "nach einem zweiten Durchlauf bereit");
+}
+
+static void movedDuringOutage() {
+  std::printf("Z12 Ruhedruck verschiebt sich, waehrend das Kabel lose ist\n");
+  resetFakes();
+  for (int i = 0; i < 30; ++i) queueHxSample(REST);
+  PuffSensor sensor(HX_DATA, HX_CLK);
+  hold(sensor, REST, 1000);
+  delay(Config::PUFF_STALE_MS + 1);
+  sensor.poll();
+  sensor.detectPuff();
+  CHECK(sensor.stale(), "Kontrolle: Ausfall erkannt");
+  const int32_t moved = REST + Config::PUFF_RAW_THRESHOLD + 20000;
+  CHECK(!hold(sensor, moved, 1000), "der erste Wert danach ist kein Klick");
+  CHECK(sample(sensor, moved + 2 * Config::PUFF_RAW_THRESHOLD), "der naechste Puster klickt");
+}
+
+static void calibrateReportsResult() {
+  std::printf("Z2 Kalibrieren meldet, ob der Drucksensor geantwortet hat\n");
+  resetFakes();
+  PuffSensor sensor(HX_DATA, HX_CLK);
+  CHECK(!sensor.calibrateBaseline(5) && !sensor.ready(), "stummer Sensor");
+  for (int i = 0; i < 5; ++i) queueHxSample(REST);
+  CHECK(sensor.calibrateBaseline(5) && sensor.ready() && sensor.baseline == REST, "antwortender Sensor ist sofort bereit");
 }
 
 static void levelMovesWhileCalibrating() {
@@ -179,6 +249,10 @@ int main() {
   puffingWhileCalibrating();
   levelMovesWhileCalibrating();
   noisyRest();
+  anyPuffRhythm();
+  levelRisesWhileCalibrating();
+  movedDuringOutage();
+  calibrateReportsResult();
   restNearZero();
   diagnosis();
   std::printf("%s: %d Fehler\n", failures() ? "ROT" : "GRUEN", failures());

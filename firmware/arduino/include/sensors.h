@@ -61,8 +61,8 @@ class PuffSensor {
 public:
     PuffSensor(int dataPin, int clkPin);
 
-    /// Calibrate baseline (blocking, ~600ms). samples=0 uses default 30.
-    void calibrateBaseline(int samples = 30);
+    /// Calibrate baseline (blocking, ~600ms). False if the sensor gave no reading.
+    bool calibrateBaseline(int samples = 30);
 
     /// Non-blocking read. Call every poll cycle.
     void poll();
@@ -113,14 +113,23 @@ private:
     bool _calibrated = false;
 
     // First calibration of a sensor that delivered nothing at boot (_trackInitialBaseline).
-    int32_t _candidate = 0;             // level most readings agree on so far
-    unsigned int _candidateVotes = 0;   // readings for it minus readings against it, 0 = no run
-    unsigned long _candidateSince = 0;
+    struct Level {
+        int32_t mean;
+        uint32_t readings;
+    };
+    static constexpr int MAX_LEVELS = 8;
+    Level _levels[MAX_LEVELS] = {};
+    int _levelCount = 0;
+    uint32_t _runReadings = 0;          // readings since the run began, 0 = no run
+    unsigned long _runSince = 0;
+    int32_t _rest = 0;                  // valid once _restFound
+    bool _restFound = false;
 
     void _adoptBaseline(int32_t level);
 
     /// Find the resting pressure although the patient may be puffing meanwhile.
     void _trackInitialBaseline(int32_t raw, unsigned long now);
+    void _countLevel(int32_t raw, int32_t near);
 
     /// Clock out one sample after DATA goes LOW.
     int32_t _readRaw();

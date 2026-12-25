@@ -344,32 +344,58 @@ void PuffSensor::_adoptBaseline(int32_t level) {
     _calibrated = true;
 }
 
-// Majority vote over PUFF_REBASE_MS: every reading near the candidate counts for it, every other
-// one against it, and at zero the next reading becomes the candidate. Puffs are shorter than the
-// pauses between them, so the resting pressure wins. Restarting the wait at each puff instead
-// would keep the click dead for as long as the patient tries. Adopting only on a reading near
-// the candidate means that calibration never ends in the middle of a puff, whose release would
-// then count as a click.
+// The patient may puff all the time while this runs, and his click stays dead until it ends, so it
+// needs an upper limit. Readings are grouped into levels for PUFF_REBASE_MS. A puff raises the
+// pressure and every puff differs in strength, so the resting pressure is the lowest level that
+// holds a fair share of the readings. Calibration ends on the next reading at that level, never in
+// the middle of a puff, whose release would then count as a click.
 void PuffSensor::_trackInitialBaseline(int32_t raw, unsigned long now) {
-    if (_candidateVotes == 0) {
-        _candidate = raw;
-        _candidateVotes = 1;
-        _candidateSince = now;
-        return;
+    const int32_t near = Config::PUFF_RAW_THRESHOLD / 2;
+    if (_runReadings == 0) {
+        _runSince = now;
+        _levelCount = 0;
+        _restFound = false;
     }
-    if (abs(raw - _candidate) >= Config::PUFF_RAW_THRESHOLD / 2) {
-        _candidateVotes--;
-        return;
+    _runReadings++;
+
+    if (!_restFound) {
+        _countLevel(raw, near);
+        if (now - _runSince < Config::PUFF_REBASE_MS) return;
+        const Level* rest = nullptr;
+        const Level* most = &_levels[0];
+        for (int i = 0; i < _levelCount; i++) {
+            const Level& level = _levels[i];
+            if (level.readings > most->readings) most = &level;
+            if (level.readings * 4 >= _runReadings && (!rest || level.mean < rest->mean)) rest = &level;
+        }
+        _rest = (rest ? rest : most)->mean;
+        _restFound = true;
     }
-    _candidateVotes++;
-    _candidate += (raw - _candidate) / 8;  // moving average
-    if (now - _candidateSince >= Config::PUFF_REBASE_MS) {
-        _adoptBaseline(_candidate);
+
+    if (abs(raw - _rest) < near) {
+        _adoptBaseline(_rest);
         Serial.printf("  Drucksensor: erkannt, Baseline=%d\n", (int)baseline);
+    } else if (now - _runSince >= 2 * Config::PUFF_REBASE_MS) {
+        _runReadings = 0;  // the pressure has left that level for good: measure again
     }
 }
 
-void PuffSensor::calibrateBaseline(int samples) {
+/// Add a reading to the level it lies near, or open a new one in place of the rarest.
+void PuffSensor::_countLevel(int32_t raw, int32_t near) {
+    int rarest = 0;
+    for (int i = 0; i < _levelCount; i++) {
+        Level& level = _levels[i];
+        if (abs(raw - level.mean) < near) {
+            level.readings++;
+            level.mean += (raw - level.mean) / (int32_t)level.readings;  // running average
+            return;
+        }
+        if (level.readings < _levels[rarest].readings) rarest = i;
+    }
+    _levels[_levelCount < MAX_LEVELS ? _levelCount++ : rarest] = {raw, 1};
+}
+
+bool PuffSensor::calibrateBaseline(int samples) {
     Serial.println("  Drucksensor Kalibrierung...");
 
     int64_t sum = 0;
@@ -390,6 +416,7 @@ void PuffSensor::calibrateBaseline(int samples) {
     }
 
     Serial.printf("  Baseline=%d range=%d\n", (int)baseline, (int)_maxRange);
+    return count > 0;
 }
 
 void PuffSensor::poll() {
@@ -400,7 +427,7 @@ void PuffSensor::poll() {
     // a disconnected pull-down line and breaks the initial calibration run.
     const bool expired = now - _lastRawMs > Config::PUFF_STALE_MS;
     if (!_calibrated && (expired || (available && raw == 0))) {
-        _candidateVotes = 0;
+        _runReadings = 0;
     }
     if (raw == 0) {
         // Drop the cached reading after a timeout so the bar falls to zero
@@ -413,6 +440,8 @@ void PuffSensor::poll() {
         return;
     }
 
+    // First reading after an outage: the level may have moved meanwhile, which is not a puff.
+    if (stale()) _previousRaw = raw;
     _lastRaw = raw;
     _lastRawMs = now;
 

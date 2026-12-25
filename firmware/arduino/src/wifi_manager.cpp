@@ -42,7 +42,6 @@ bool WiFiManager::loadCredentials() {
     String loadedPw   = prefs.getString("password", "");
     prefs.end();
 
-    loadedSsid.trim();
     loadedPw.trim();
 
     // Publish under lock so any concurrent reader sees a consistent snapshot.
@@ -68,9 +67,7 @@ bool WiFiManager::saveCredentials(const String& newSsid, const String& newPasswo
     // next reboot, leaving the device unreachable after the scheduled restart.
     _ensureMutex();
 
-    String trimmedSsid = newSsid;
     String trimmedPw = newPassword;
-    trimmedSsid.trim();
     trimmedPw.trim();
 
     // NVS I/O happens outside the credential mutex — Preferences has its own
@@ -81,13 +78,13 @@ bool WiFiManager::saveCredentials(const String& newSsid, const String& newPasswo
         Serial.println("  ERROR: Failed to open NVS wifi namespace");
         return false;
     }
-    size_t ssidWritten = prefs.putString("ssid", trimmedSsid);
+    size_t ssidWritten = prefs.putString("ssid", newSsid);
     size_t pwWritten = prefs.putString("password", trimmedPw);
     prefs.end();
 
-    if (ssidWritten != trimmedSsid.length() || pwWritten != trimmedPw.length()) {
+    if (ssidWritten != newSsid.length() || pwWritten != trimmedPw.length()) {
         Serial.printf("  ERROR: NVS write incomplete (ssid: %u/%u, pw: %u/%u)\n",
-                      (unsigned)ssidWritten, (unsigned)trimmedSsid.length(),
+                      (unsigned)ssidWritten, (unsigned)newSsid.length(),
                       (unsigned)pwWritten, (unsigned)trimmedPw.length());
         return false;
     }
@@ -95,7 +92,7 @@ bool WiFiManager::saveCredentials(const String& newSsid, const String& newPasswo
     // Bug 4: publish in-RAM state under the mutex so another task calling
     // connectStation() cannot observe a freed String buffer.
     xSemaphoreTake(_credMutex, portMAX_DELAY);
-    ssid = trimmedSsid;
+    ssid = newSsid;
     password = trimmedPw;
     xSemaphoreGive(_credMutex);
 
@@ -103,7 +100,7 @@ bool WiFiManager::saveCredentials(const String& newSsid, const String& newPasswo
     // does not waste a cached-attempt timeout on an AP from the old network.
     _clearLastBssid();
 
-    Serial.printf("  Credentials gespeichert: '%s'\n", trimmedSsid.c_str());
+    Serial.printf("  Credentials gespeichert: '%s'\n", newSsid.c_str());
     return true;
 }
 
